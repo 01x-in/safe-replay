@@ -1,0 +1,7 @@
+node_modules
+dist
+*.tsbuildinfo
+packages/viewer/src/player.generated.ts
+demo/reports
+demo/film
+.DS_Store

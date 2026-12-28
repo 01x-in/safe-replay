@@ -1,0 +1,168 @@
+# safe-replay (working name)
+
+Bug reports with the last 30 seconds of the page attached, and the content masked **in the browser**
+before anything is sent. You install it and connect it to your own tools. There is no hosted service.
+
+| Package | Purpose |
+|---|---|
+| `@safe-replay/widget` | "Report issue" button and form for your frontend. Start here |
+| `@safe-replay/server` | Handler for your backend; holds your tokens and forwards reports |
+| `@safe-replay/viewer` | Turns a replay into one HTML file that plays by itself |
+| `@safe-replay/core` | Recording and masking, if you want to build your own form |
+
+Try it with `pnpm install && pnpm demo` (Node 22.18 or later), then open http://127.0.0.1:4173.
+
+Not published to npm yet.
+
+## Frontend
+
+```ts
+import { mountReportButton } from '@safe-replay/widget';
+
+mountReportButton({
+  endpoint: '/api/report',
+  recorder: {
+    rules: [{ route: '/patients/*', allow: ['.field-label', 'nav'], block: ['.id-card'] }],
+  },
+});
+```
+
+Call it once in the browser, as early as possible, because recording starts then. To open the form
+from your own button, pass `hideButton: true` and call `open()` on the result. Set
+`--safe-replay-accent` on `:root` to change the colour.
+
+The 30 seconds are saved when the form opens. Neither the button nor the form is recorded.
+
+## Backend
+
+```ts
+import { createReportHandler, webhook } from '@safe-replay/server';
+import { replayToHtml } from '@safe-replay/viewer';
+
+export const POST = createReportHandler({
+  authorize: (request) => isSignedIn(request), // your own check
+  renderReplay: replayToHtml, // attach replay.html; leave out to send raw events
+  destinations: [webhook({ url: process.env.REPORT_WEBHOOK_URL })],
+});
+```
+
+`replay.html` works offline, straight from the ticket. Many tools do not preview HTML, so people
+download it and open it in a browser. It adds about 300 KB to each report.
+
+### Linear
+
+```ts
+import { linear } from '@safe-replay/server';
+
+linear({ apiKey: process.env.LINEAR_API_KEY })
+```
+
+Add it to `destinations`. Each report becomes an issue with the replay file linked in its
+description. `labelIds` is optional. Keep the API key on the server. For an OAuth token, pass
+`Bearer <token>` as `apiKey`.
+
+If you belong to one Linear team, issues go there. If you belong to several, choose one by the key in
+its issue numbers: `team: 'ENG'`. Without that, nothing is sent and the error lists the keys.
+
+The file goes to Linear's private storage. Opening it needs a Linear login, but any workspace
+member who has the file's link can open it, even without access to the team.
+
+To try it with the demo, set `LINEAR_API_KEY`, and `LINEAR_TEAM` if needed, then run `pnpm demo`. This
+creates real issues.
+
+### Slack
+
+```ts
+import { slack } from '@safe-replay/server';
+
+slack({ token: process.env.SLACK_BOT_TOKEN, channelId: process.env.SLACK_CHANNEL_ID })
+```
+
+Add it to `destinations`. Each report becomes a message with the replay file attached.
+
+1. Create a Slack app, give its bot the `files:write` scope, and install it to your workspace.
+2. Copy the bot token. Keep it on the server.
+3. Invite the app to the channel. Otherwise Slack answers `not_in_channel` or `channel_not_found`.
+4. Copy the channel's ID, such as `C0123AB4CDE`, from the channel details. The name does not work.
+
+An incoming webhook URL is not enough, because those cannot carry files. Everyone in the channel can
+open the replay, including guests and people from other companies in a shared channel.
+
+To try it with the demo, set `SLACK_BOT_TOKEN` and `SLACK_CHANNEL_ID`, then run `pnpm demo`. This
+posts real messages.
+
+### GitHub Issues
+
+```ts
+import { github } from '@safe-replay/server';
+
+github({
+  token: process.env.GITHUB_REPLAY_TOKEN,
+  repo: 'your-org/your-app', // receives the issues
+  replayRepo: 'your-org/bug-replays', // stores the replay files
+})
+```
+
+Add it to `destinations`. GitHub has no official API for attaching a file to an issue, so each replay
+is committed to `replayRepo` and linked from the issue. `labels` is optional.
+
+1. Create a **private** repo that holds only replays. Do not use your app's repo: every report adds a
+   commit, which could start your builds. Uploads are refused if the repo is public or internal.
+2. Create a fine-grained token with **Issues: write** on `repo` and **Contents: write** on
+   `replayRepo`. One such token covers one owner, so keep both repos under the same owner.
+3. Keep the token on the server.
+
+- The issue can be in a public repo. Its title and text are then public; only the replay is private.
+- Only people with access to `replayRepo` can open a replay.
+- Deleting a replay file does not remove it from git history. To purge old replays, delete the repo
+  and start a new one.
+
+To try it with the demo, set `GITHUB_REPLAY_TOKEN`, `GITHUB_ISSUE_REPO` and `GITHUB_REPLAY_REPO`, then
+run `pnpm demo`. This creates real commits and issues.
+
+### Anything else
+
+`webhook` sends multipart form data: a `report` JSON field and a `replay` file. For any other
+service, implement `Destination`: a `name` and a `deliver(report, replay)` function.
+
+## Masking
+
+Everything is masked unless you allow it. A mask always wins over an allow.
+
+| Markup | Route rule | Effect |
+|---|---|---|
+| `data-phi-allow` | `allow` | Record this text. On an image, record the image |
+| `data-phi-mask` | `mask` | Mask, even inside an allowed element |
+| `data-phi-block` | `block` | Replace with an empty box |
+
+- Allowed text is still checked for SSNs, phone numbers, emails, dates and long numbers.
+- Real URLs are never recorded, only the matching route pattern.
+- `block` selectors apply on every page, because rrweb reads them once at startup.
+- Prefer markup over route rules. In a single-page app, the URL and the content can change at
+  slightly different moments, so an `allow` rule may briefly apply to the next page.
+
+## What it cannot do
+
+- **Find names in allowed text.** Allow only fixed interface text, never elements that show data.
+- **Clean `class` and `id` values** beyond recognisable numbers and emails. Avoid `id="jane-doe"`.
+- **Clean unquoted CSS variables**, such as `--name: Jane`.
+- **Hide shape.** Masked text keeps its length, and mouse movement is recorded.
+- **Make you HIPAA compliant.** Review it against your own requirements first.
+
+## Demo video
+
+`pnpm --filter @safe-replay/demo film` drives a real browser through the whole story and saves
+`demo/film/demo.mp4`. `film fields` instead shows a page whose
+rules let some fields be recorded. It needs ffmpeg, and records only that browser page, not your screen. If Linear,
+Slack or GitHub settings are present, it also sends one real report there.
+
+## Development
+
+```bash
+pnpm install
+pnpm --filter @safe-replay/demo exec playwright install chromium
+pnpm typecheck && pnpm test && pnpm build
+```
+
+Set `SAFE_REPLAY_CHROMIUM` to use a Chromium you already have. When you find a new way for content to
+leak, plant a `ZQ…` value for it in `packages/core/test/fixture.html` first, then fix it.
