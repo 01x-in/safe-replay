@@ -98,21 +98,27 @@ export function maskText(text: string): string {
 const ESCAPE = String.raw`\\(?:\r\n|[\s\S]|$)`;
 const STRING = `"(?:${ESCAPE}|[^"\\\\\\n\\r\\f])*"|'(?:${ESCAPE}|[^'\\\\\\n\\r\\f])*'`;
 
+// A string without an end on its line.
+const OPEN_STRING = `"(?:${ESCAPE}|[^"\\\\\\n\\r\\f])*|'(?:${ESCAPE}|[^'\\\\\\n\\r\\f])*`;
+const COMMENT = String.raw`/\*(?:[^*]|\*(?!/))*(?:\*/|$)`;
+const URL_REST = `(?:${STRING})[^)]*|(?:${ESCAPE}|[^)\\\\])*`;
+
 /** Everything in a stylesheet that can hold text or addresses, or decides how to read them. */
 const CSS_TOKEN = new RegExp(
   [
-    String.raw`(?<comment>/\*[\s\S]*?(?:\*/|$))`,
+    `(?<comment>${COMMENT})`,
     `(?<rule>@import\\s*)(?<imported>${STRING})`,
-    `url\\(\\s*(?<url>(?:${STRING})[^)]*|(?:${ESCAPE}|[^)\\\\])*)(?:\\)|$)`,
+    `url\\(\\s*(?<url>${URL_REST})(?:\\)|$)`,
     `(?<string>${STRING})`,
-    // A string without an end. What follows can be anything, up to the end of the declaration.
-    `(?<broken>["'](?:${STRING}|${ESCAPE}|[^;}\\\\])*)`,
+    // Browsers skip the rest of the declaration after an open string, so this does too.
+    `(?<broken>(?:${OPEN_STRING})(?:${COMMENT}|url\\((?:${URL_REST})(?:\\)|$)|${STRING}|${OPEN_STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
     ESCAPE,
-    String.raw`(?<text>(?<![\w-])(?:content|--[\w-]+)\s*:)`,
+    `(?<text>(?<![\\w-])(?:content|--[\\w-]+)(?:\\s|${COMMENT})*:)`,
     '(?<end>[;}])',
   ].join('|'),
   'gi',
 );
+const COMMENTS = new RegExp(COMMENT, 'g');
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
@@ -144,7 +150,10 @@ function cleanCss(css: string, isValue: boolean): string {
       const isSelector = css[Number(rest.at(-3)) - 1] === '=';
       return !isSelector && /[/?]/.test(token) ? '""' : token;
     }
-    if (groups.text !== undefined) isText = true;
+    if (groups.text !== undefined) {
+      isText = true;
+      return token.replace(COMMENTS, '');
+    }
     if (groups.end !== undefined) isText = isValue;
     return token;
   });
