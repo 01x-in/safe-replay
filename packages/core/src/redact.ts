@@ -213,11 +213,13 @@ function cleanCss(css: string, isValue: boolean): string {
   // next `{`, `}` or `;` tells, so until then these places in the output wait.
   let waiting: number[] = [];
   let isCondition = false;
+  let hasNames = false;
   let hasOpenString = false;
   const settle = (areValues: boolean): void => {
     if (!areValues) for (const index of waiting) output[index] = REMOVED_NAME;
     waiting = [];
     isCondition = false;
+    hasNames = false;
     hasOpenString = false;
   };
 
@@ -256,9 +258,12 @@ function cleanCss(css: string, isValue: boolean): string {
       isText = true;
       return token.replace(COMMENTS, '');
     }
-    if (groups.condition !== undefined) isCondition = true;
+    if (groups.condition !== undefined && waiting.length === 0) isCondition = !hasNames;
     // Names inside `selector()` are names again. It can be written with escapes too.
-    if (groups.nested !== undefined || groups.escape !== undefined) isCondition = false;
+    if (groups.nested !== undefined || groups.escape !== undefined) {
+      hasNames = true;
+      isCondition = false;
+    }
     if (groups.end !== undefined) {
       settle(token === '{' ? isCondition : isValue || !hasOpenString);
       if (token !== '{') isText = isValue;
