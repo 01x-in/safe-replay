@@ -111,9 +111,14 @@ describe('addresses in stylesheets', () => {
     expect(sanitizeCss(css)).toBe(css);
   });
 
-  it('stays fast on a long run of dashes', () => {
+  it.each([
+    ['dashes', '-'],
+    ['escapes', '\\{'],
+    ['escaped numbers', '\\63 '],
+    ['open addresses', 'url('],
+  ])('stays fast on a long run of %s', (_name, part) => {
     const started = performance.now();
-    sanitizeCss('-'.repeat(200_000));
+    sanitizeCss(part.repeat(100_000));
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 

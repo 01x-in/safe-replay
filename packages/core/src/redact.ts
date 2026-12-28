@@ -119,7 +119,7 @@ const CSS_TOKEN = new RegExp(
     `(?<string>${STRING})`,
     // Browsers skip the rest of the declaration after an open string, so this does too.
     `(?<broken>(?:${OPEN_STRING})(?:${COMMENT}|${URL_START}${URL_REST}${URL_END}|${STRING}|${OPEN_STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
-    `(?<text>(?<![\\w-]|[^\\x00-\\x7f]|\\\\[\\s\\S])${TEXT_NAME}(?:\\s|${COMMENT})*:)`,
+    `(?<text>(?<![\\w-]|[^\\x00-\\x7f]|\\\\[\\s\\S]|\\\\[0-9a-f]{1,6}\\s)${TEXT_NAME}(?:\\s|${COMMENT})*:)`,
     ESCAPE,
     '(?<end>[;}])',
   ].join('|'),
