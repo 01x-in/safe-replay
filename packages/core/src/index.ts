@@ -28,7 +28,7 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
   const resolved = RecorderConfigSchema.parse(config);
   const policy = createPolicy(resolved);
   const buffer = new ReplayBuffer(resolved.windowMs);
-  const sanitize = createSanitizer(policy, (id) => record.mirror.getNode(id));
+  const sanitize = createSanitizer(policy, record.mirror);
 
   const mask = (text: string, element: Element | null): string =>
     isTextVisible(policy, element) ? redactPatterns(text) : maskText(text);
@@ -38,7 +38,7 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
     if (safe) buffer.push(safe);
   };
 
-  const unwatch = watchCommittedValues((editor) => {
+  const watcher = watchCommittedValues((editor) => {
     const walker = editor.ownerDocument.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
     const texts: { id: number; value: string | null }[] = [];
     while (walker.nextNode()) {
@@ -71,6 +71,7 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
 
   return {
     capture(): MaskedBundle {
+      watcher.settle();
       const capturedAt = Date.now();
       const events = dropOldInteractions(
         buffer.read(capturedAt),
@@ -91,7 +92,7 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
     },
     stop(): void {
       stop?.();
-      unwatch();
+      watcher.stop();
     },
   };
 }

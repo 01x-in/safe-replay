@@ -208,7 +208,11 @@ describe('PHI leak test in a real browser', () => {
   });
 
   /** Records a small page while `act` uses it, and returns everything that was captured. */
-  async function recordPage(body: string, act: (target: Page) => Promise<void>): Promise<string> {
+  async function recordPage(
+    body: string,
+    act: (target: Page) => Promise<void>,
+    read: 'readMasked' | 'readNow' = 'readMasked',
+  ): Promise<string> {
     const target = await browser.newPage();
     await target.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body }));
     await target.goto(ORIGIN);
@@ -216,7 +220,7 @@ describe('PHI leak test in a real browser', () => {
     await target.evaluate(() => window.harness.startMasked());
     await act(target);
     await target.waitForTimeout(100);
-    const bytes = await target.evaluate(() => window.harness.readMasked());
+    const bytes = await target.evaluate((name) => window.harness[name](), read);
     await target.close();
     return strFromU8(gunzipSync(Uint8Array.from(bytes)));
   }
@@ -345,6 +349,190 @@ describe('PHI leak test in a real browser', () => {
     );
     for (const part of ['03/14/1962', 'May 3', 'A12', '14 March']) expect(text).not.toContain(part);
     expect(text).toContain('Room');
+  });
+
+  it('never records the raw text of a stylesheet inside an allowed element', async () => {
+    const css = (name: string): string =>
+      `.a { background: url("https://phi.test/${name}.png") } .b::after { content: "${name}" }`;
+    const text = await recordPage(
+      `<div id="box" data-phi-allow><style>${css('ZQSTYLETEXT')}</style><p>Shown</p></div>`,
+      async (target) => {
+        await target.evaluate(async (added) => {
+          const style = document.createElement('style');
+          style.textContent = added;
+          document.getElementById('box')?.append(style);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          const node = style.firstChild;
+          if (node) node.nodeValue = added.replaceAll('ZQSTYLEADDED', 'ZQSTYLECHANGED');
+        }, css('ZQSTYLEADDED'));
+      },
+    );
+    expect(canaries(text)).toEqual([]);
+    expect(text).toContain('Shown');
+  });
+
+  it.each([
+    ['for', '<label for="c">Verification code</label><input id="c" class="field" data-phi-allow>'],
+    ['around', '<label>Your PIN <input class="field" data-phi-allow></label>'],
+    ['by id', '<b id="l">Security code</b><input aria-labelledby="l" class="field" data-phi-allow>'],
+    [
+      'in two parts',
+      '<b id="l">Verification</b><i id="k">code</i><input aria-labelledby="l k" class="field" data-phi-allow>',
+    ],
+    ['over two lines', '<label>Verification\n      code <input class="field" data-phi-allow></label>'],
+  ])('never records an allowed field whose label names a code: %s', async (_name, body) => {
+    const text = await recordPage(`${body}<button>Next</button>`, async (target) => {
+      await target.locator('.field').pressSequentially('482913');
+      await target.getByRole('button').focus();
+    });
+    expect(text).not.toContain('482913');
+  });
+
+  it.each(['readNow', 'readMasked'] as const)(
+    'keeps an editor masked while focus moves inside it (%s)',
+    async (read) => {
+      const text = await recordPage(
+        '<div id="field" contenteditable data-phi-allow><p id="line">x</p><button>Bold</button></div>',
+        async (target) => {
+          await target.locator('#line').click();
+          await target.keyboard.type('zqperson@exam');
+          await target.getByRole('button').focus();
+        },
+        read,
+      );
+      expect(text).not.toContain('zqp');
+    },
+  );
+
+  it('keeps an editor masked while a field inside it has focus', async () => {
+    const text = await recordPage(
+      '<div id="field" contenteditable data-phi-allow><p id="line">x</p><input id="inner"></div>',
+      async (target) => {
+        await target.locator('#line').click();
+        await target.keyboard.type('zqperson@exam');
+        await target.locator('#inner').focus();
+      },
+    );
+    expect(text).not.toContain('zqp');
+  });
+
+  it('updates allowed text when the masked text next to it changes what is redacted', async () => {
+    const text = await recordPage(
+      `<p><span data-phi-allow>zqjane</span><b><i id="a">@example.org</i></b></p>
+       <p><span data-phi-allow>zqmary</span><b><i id="b"> is ready</i></b></p>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const set = (id: string, value: string): void => {
+            const node = document.getElementById(id)?.firstChild;
+            if (node) node.nodeValue = value;
+          };
+          set('a', ' is ready');
+          set('b', '@example.org');
+        });
+      },
+      'readNow',
+    );
+    const events: { data: { texts?: { value: string }[] } }[] = JSON.parse(text);
+    const changed = events.flatMap((event) => event.data.texts ?? []).map((entry) => entry.value);
+    expect(changed).toContain('zqjane');
+    expect(changed).toContain('[redacted]');
+    expect(changed.join()).not.toContain('example');
+  });
+
+  it('updates text next to a change after a paragraph became inline', async () => {
+    const text = await recordPage(
+      `<div><p id="p" data-phi-allow><span>zqjane</span><i id="a">@example.org</i></p></div>`,
+      async (target) => {
+        await target.evaluate(async () => {
+          const paragraph = document.getElementById('p');
+          if (paragraph) paragraph.style.display = 'inline';
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          const node = document.getElementById('a')?.firstChild;
+          if (node) node.nodeValue = ' is ready';
+        });
+      },
+      'readNow',
+    );
+    expect(text).toContain('zqjane');
+  });
+
+  it('masks a style element that does not hold CSS', async () => {
+    const text = await recordPage(
+      `<style type="text/less">@patient: ZQLESSONE Doe;</style>
+       <style id="less" type="text/less">@patient: x;</style>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const node = document.getElementById('less')?.firstChild;
+          if (node) node.nodeValue = '@patient: ZQLESSTWO Doe;';
+        });
+      },
+    );
+    expect(canaries(text)).toEqual([]);
+  });
+
+  it.each([
+    ['while typing', []],
+    ['after moving to the outer editor', ['#line']],
+  ])('keeps an editor in the shadow root of another editor masked %s', async (_name, next) => {
+    const text = await recordPage(
+      '<div id="field" contenteditable data-phi-allow><p id="line">x</p><div id="host"></div></div>',
+      async (target) => {
+        await target.evaluate(() => {
+          const root = document.getElementById('host')?.attachShadow({ mode: 'open' });
+          const inner = document.createElement('div');
+          inner.id = 'inner';
+          inner.contentEditable = 'true';
+          inner.textContent = 'x';
+          root?.append(inner);
+        });
+        await target.locator('#inner').click();
+        await target.keyboard.type('zqperson@exam');
+        for (const place of next) await target.locator(place).click();
+      },
+    );
+    expect(text).not.toMatch(/zqp/);
+  });
+
+  it('records an editor that the user leaves from a control in a shadow root', async () => {
+    const text = await recordPage(
+      `<div id="field" contenteditable data-phi-allow><p id="line">x</p><span id="host"></span></div>
+       <button>Next</button>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const root = document.getElementById('host')?.attachShadow({ mode: 'open' });
+          root?.append(document.createElement('input'));
+        });
+        await target.locator('#line').click();
+        await target.keyboard.type(' Blue form');
+        await target.locator('#host input').focus();
+        await target.getByRole('button').focus();
+      },
+      'readNow',
+    );
+    expect(text).toContain('Blue form');
+  });
+
+  it('updates unchanged text when the text next to it changes what is redacted', async () => {
+    const text = await recordPage(
+      `<p data-phi-allow><span>zqjane</span><i id="a">@example.org</i></p>
+       <p data-phi-allow><span>zqmary</span><i id="b"> is ready</i></p>
+       <p data-phi-allow><span>zqlucy</span><i id="c">@example.org</i></p>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const set = (id: string, value: string): void => {
+            const node = document.getElementById(id)?.firstChild;
+            if (node) node.nodeValue = value;
+          };
+          set('a', ' is ready');
+          set('b', '@example.org');
+          document.getElementById('c')?.remove();
+        });
+      },
+      'readNow',
+    );
+    const events: { data: { texts?: { value: string }[] } }[] = JSON.parse(text);
+    const changed = events.flatMap((event) => event.data.texts ?? []).map((entry) => entry.value);
+    expect(changed.sort()).toEqual([' is ready', '[redacted]', '[redacted]', 'zqjane', 'zqlucy']);
   });
 
   it('removes tokens from the addresses of stylesheets and fonts', async () => {
