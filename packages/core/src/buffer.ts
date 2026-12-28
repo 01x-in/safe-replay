@@ -65,6 +65,12 @@ function findAttached(events: MaskedEvent[]): Set<number> | null {
     const siblings = children.get(parent) ?? new Set();
     children.set(parent, siblings.add(id));
   };
+  /** rrweb records an added node anew, and lists its children again if they are still there. */
+  const forgetChildren = (node: serializedNodeWithId): void => {
+    for (const id of children.get(node.id) ?? []) parents.delete(id);
+    children.delete(node.id);
+    if ('childNodes' in node) node.childNodes.forEach(forgetChildren);
+  };
   const attachChildren = (node: serializedNodeWithId): void => {
     if (!('childNodes' in node)) return;
     for (const child of node.childNodes) {
@@ -84,6 +90,7 @@ function findAttached(events: MaskedEvent[]): Set<number> | null {
       event.data.source === IncrementalSource.Mutation
     ) {
       for (const { id } of event.data.removes) detach(id);
+      for (const { node } of event.data.adds) forgetChildren(node);
       for (const { node, parentId } of event.data.adds) {
         attach(node.id, parentId);
         attachChildren(node);

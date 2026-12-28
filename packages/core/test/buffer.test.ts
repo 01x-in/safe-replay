@@ -182,6 +182,22 @@ describe('dropOldInteractions', () => {
       expect(kept).toContain('new text');
     });
 
+    it('drops a child that was gone when its parent was added again', () => {
+      const change = mutation({ texts: [{ id: 4, value: 'OLD' }] });
+      const again = element(3, {});
+      expect(keep(change, remove(2, 3), add(9, again))).not.toMatch(/OLD|start/);
+      const nested = add(9, element(20, {}, again));
+      expect(keep(change, remove(2, 3), nested)).not.toMatch(/OLD|start/);
+    });
+
+    it('keeps children in whatever order a mutation lists them', () => {
+      const adds = [
+        { parentId: 3, nextId: null, node: text(4, 'moved') },
+        { parentId: 9, nextId: null, node: element(3, {}) },
+      ];
+      expect(keep(mutation({ removes: [{ parentId: 2, id: 3 }], adds }))).toContain('moved');
+    });
+
     it('keeps content that only moved to another place', () => {
       const kept = keep(
         mutation({
