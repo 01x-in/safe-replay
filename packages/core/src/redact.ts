@@ -158,15 +158,15 @@ const CSS_TOKEN = new RegExp(
     // Browsers skip the rest of the declaration after an open string, so this does too.
     `(?<broken>(?:${OPEN_STRING})(?:${COMMENT}|${URL_START}${URL_REST}${URL_END}|${STRING}|${OPEN_STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
     `(?<text>(?<![\\w.#-]|[^\\x00-\\x7f]|\\\\[\\s\\S]|\\\\[0-9a-f]{1,6}[ \\t\\n])${TEXT_NAME}${GAP}:)`,
-    ESCAPE,
-    '(?<end>[;}])',
+    `(?<escape>${ESCAPE})`,
+    '(?<condition>@(?:supports|container)(?![\\w-]))',
+    '(?<nested>selector\\()',
+    '(?<end>[{;}])',
   ].join('|'),
   'gi',
 );
 const COMMENTS = new RegExp(COMMENT, 'g');
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
-/** Finds the next `{`, `}` or `;`, and passes over the places where they mean nothing. */
-const PART_END = `${URL_START}${URL_REST}${URL_END}|${COMMENT}|${STRING}|(?<open>${OPEN_STRING})|${ESCAPE}|(?<stop>[{};])`;
 const HEX_COLOR = /^(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
@@ -197,43 +197,40 @@ function cleanCssUrl(token: string): string {
   return `url(${quote(FONT_FILE.test(address) ? address : 'data:,')})`;
 }
 
+/** Whether a name with an identifier could also be a color, as in `#12345678`, or a number. */
+function isLikeValue(name: string, before: string): boolean {
+  if (before === '#') return HEX_COLOR.test(name);
+  return /^\d+(?:e-?\d+)?[a-z]*$/i.test(name);
+}
+
 /** Reads the CSS once from start to end, so that every part is seen as what the browser sees. */
 function cleanCss(css: string, isValue: boolean): string {
   let isText = isValue;
   // Browsers also start by turning every kind of line end into the same one.
   const input = css.replace(/\r\n?|\f/g, '\n');
-  let nextEnd = -1;
-  let isBeforeEnd = false;
-  /** In `a{color:#12345678}` the digits are a color, in `#a1234567{}` they are a name. */
-  const isColorOrNumber = (name: string, start: number): boolean => {
-    const end = start + name.length;
-    const isNumber = /^\d+(?:e-?\d+)?[a-z]*$/i.test(name) && input[start - 1] === '.';
-    if (isNumber && (/\d/.test(input[start - 2] ?? '') || input[end] === '%')) return true;
-    if (!isNumber && !(input[start - 1] === '#' && HEX_COLOR.test(name))) return false;
-    // Names stand before a `{`, values before a `;` or `}`. Each part is searched only once.
-    if (nextEnd < end) {
-      const partEnd = new RegExp(PART_END, 'gi');
-      partEnd.lastIndex = end;
-      let match = partEnd.exec(input);
-      let isClear = true;
-      while (match && match.groups?.stop === undefined) {
-        if (match.groups?.open !== undefined) isClear = false;
-        match = partEnd.exec(input);
-      }
-      nextEnd = match?.index ?? input.length;
-      // After an open string, or when a stylesheet arrives in pieces, it can still be a name.
-      isBeforeEnd = match ? match[0] !== '{' && (isClear || isValue) : isValue;
-    }
-    return isBeforeEnd;
+  const output: string[] = [];
+  // In `a{color:#12345678}` the digits are a color, in `#a1234567{}` they are a name. Only the
+  // next `{`, `}` or `;` tells, so until then these places in the output wait.
+  let waiting: number[] = [];
+  let isCondition = false;
+  let hasOpenString = false;
+  const settle = (areValues: boolean): void => {
+    if (!areValues) for (const index of waiting) output[index] = REMOVED_NAME;
+    waiting = [];
+    isCondition = false;
+    hasOpenString = false;
   };
-  return input.replace(CSS_TOKEN, (token: string, ...rest: unknown[]) => {
-    const groups = rest.at(-1) as Partial<Record<string, string>>;
+
+  const clean = (token: string, start: number, groups: Partial<Record<string, string>>): string => {
     if (groups.comment !== undefined) return '';
     if (groups.imported !== undefined) {
       return `${groups.rule ?? ''}${quote(cleanUrl(groups.imported.slice(1, -1)))}`;
     }
     if (groups.url !== undefined) return cleanCssUrl(groups.url);
-    if (groups.broken !== undefined) return '""';
+    if (groups.broken !== undefined) {
+      hasOpenString = true;
+      return '""';
+    }
     if (groups.selector !== undefined) {
       const { selector, attribute = '', value = '' } = groups;
       // Other attributes are not recorded, so their selectors cannot match in the replay anyway.
@@ -244,7 +241,11 @@ function cleanCss(css: string, isValue: boolean): string {
     }
     if (groups.name !== undefined) {
       if (!hasIdentifier(token)) return token;
-      return isColorOrNumber(token, Number(rest.at(-3))) ? token : REMOVED_NAME;
+      const isPartOfNumber = /\d\.$/.test(input.slice(Math.max(0, start - 2), start));
+      const isPercentage = input[start - 1] === '.' && input[start + token.length] === '%';
+      if (!isLikeValue(token, input.charAt(start - 1))) return REMOVED_NAME;
+      if (!isPartOfNumber && !isPercentage) waiting.push(output.length);
+      return token;
     }
     if (groups.string !== undefined) {
       if (isText) return ICON_ESCAPE.test(token) ? token : `"${'*'.repeat(token.length - 2)}"`;
@@ -255,9 +256,26 @@ function cleanCss(css: string, isValue: boolean): string {
       isText = true;
       return token.replace(COMMENTS, '');
     }
-    if (groups.end !== undefined) isText = isValue;
+    if (groups.condition !== undefined) isCondition = true;
+    // Names inside `selector()` are names again. It can be written with escapes too.
+    if (groups.nested !== undefined || groups.escape !== undefined) isCondition = false;
+    if (groups.end !== undefined) {
+      settle(token === '{' ? isCondition : isValue || !hasOpenString);
+      if (token !== '{') isText = isValue;
+    }
     return token;
-  });
+  };
+
+  let done = 0;
+  for (const match of input.matchAll(CSS_TOKEN)) {
+    output.push(input.slice(done, match.index));
+    output.push(clean(match[0], match.index, match.groups ?? {}));
+    done = match.index + match[0].length;
+  }
+  output.push(input.slice(done));
+  // A stylesheet can arrive in pieces, so the `{` may still follow.
+  settle(isValue);
+  return output.join('');
 }
 
 /** Stylesheets: drop image URLs, and mask text that CSS puts on the page. */

@@ -184,9 +184,17 @@ describe('addresses in stylesheets', () => {
     '.a{background:#a1234567 var(--b, "{");color:red}',
     '.a{width:33.33333333%;opacity:.12345678;margin:-.12345678em 1.12345678e-7px}',
     '@keyframes x{14.28571429%{color:red}.28571429%{color:red}}',
+    '@supports (color:#00000000){.a{color:red}}',
+    '@container style(--shade:#00000000) and (width>.12345678em){.a{color:red}}',
     '@media (min-width:47.99999999em){.a{color:#00000000}}',
   ])('keeps the colors and numbers in %s', (css) => {
     expect(sanitizeCss(css)).toBe(css);
+  });
+
+  it('keeps colors in a condition that also has an address', () => {
+    const css =
+      '@supports (color:#00000000) and (background-image:url(data:image/png;base64,AAAA)){.a{color:red}}';
+    expect(sanitizeCss(css)).toBe(css.replace('data:image/png;base64,AAAA', '"data:,"'));
   });
 
   it('keeps colors and numbers in inline styles', () => {
@@ -203,6 +211,12 @@ describe('addresses in stylesheets', () => {
     '#a1234567/*;*/{color:red}',
     '#a1234567 .x\\;y{color:red}',
     '.a{color:red}#a1234567 ',
+    '.a{color:#00000000 .url(foo;}#a1234567{color:red})}',
+    '@supports selector(#a1234567){.a{color:red}}',
+    '@supports selector(a:hover #a1234567) and (color:red){.a{color:red}}',
+    '@supports s\\65lector(#a1234567){.a{color:red}}',
+    '@scope (#a1234567){.a{color:red}}',
+    '@supports (color:red){#a1234567{color:red}}',
     '.a{background:#00000000 url(/assets/*/x.png)}#a1234567{color:red/*x*/;}',
     '#a1234567[title="bad\n"]{}.x{content:"hi"}',
     '#a1234567[title="bad\n"]{}.x{content:"hi"}\n}',
