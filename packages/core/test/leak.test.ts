@@ -335,6 +335,18 @@ describe('PHI leak test in a real browser', () => {
     expect(text).toContain('67890');
   });
 
+  it('still redacts an identifier when the text next to it touches it', async () => {
+    const text = await recordPage(
+      `<div data-phi-allow style="display:flex"><span>Visit2</span><span>03/14/1962</span></div>
+       <p data-phi-allow><b>Room</b><i>May 3, 1962</i></p>
+       <p data-phi-allow><b>Chart</b><i>MRN A12</i></p>
+       <p data-phi-allow><i>14 March 1962</i><b>th</b></p>`,
+      async () => undefined,
+    );
+    for (const part of ['03/14/1962', 'May 3', 'A12', '14 March']) expect(text).not.toContain(part);
+    expect(text).toContain('Room');
+  });
+
   it('removes tokens from the addresses of stylesheets and fonts', async () => {
     const text = await recordPage(
       `<link rel="stylesheet" href="https://zquser:ZQPASS@cdn.test/theme.css?token=ZQLINKTOKEN">
@@ -371,7 +383,15 @@ describe('PHI leak test in a real browser', () => {
     expect(text).not.toMatch(/zqclass|zqlater/);
   });
 
-  it.each(['name="otp"', 'id="mfaCode"', 'name="user_pin"', 'placeholder="Verification code"'])(
+  it.each([
+    'name="otp"',
+    'id="mfaCode"',
+    'name="user_pin"',
+    'placeholder="Verification code"',
+    'name="OTPCode"',
+    'id="PINCode"',
+    'name="userSSNInput"',
+  ])(
     'never records an allowed field that looks like a code: %s',
     async (attribute) => {
       const text = await recordPage(

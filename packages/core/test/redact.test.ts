@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { maskText, redactPatterns } from '../src/redact';
+import { maskText, redactPatterns, sanitizeCss } from '../src/redact';
 
 describe('redactPatterns', () => {
   it.each([
@@ -32,4 +32,23 @@ describe('maskText', () => {
   it('keeps layout but no characters', () => {
     expect(maskText('Jane Doe\n 42')).toBe('**** ***\n **');
   });
+});
+
+describe('addresses in stylesheets', () => {
+  it.each([
+    ['a minified import', '@import"https://cdn.test/a.css?token=ZQT";'],
+    ['a single-quoted import', "@import'https://cdn.test/a.css?token=ZQT';"],
+    ['an image that mentions a font', '.a{background:url("data:image/svg+xml,<text>ZQT.woff2</text>")}'],
+    ['a page that mentions a font type', '.a{background:url("data:text/html,ZQT data:font")}'],
+    ['a path that only contains a font name', '.a{background:url(/a.woff2/ZQT.png)}'],
+  ])('cleans %s', (_name, css) => {
+    expect(sanitizeCss(css)).not.toContain('ZQT');
+  });
+
+  it.each(['data:font/woff2;base64,AAAA', 'data:application/x-font-ttf;base64,AAAA'])(
+    'keeps an embedded font: %s',
+    (url) => {
+      expect(sanitizeCss(`@font-face{src:url(${url})}`)).toContain(url);
+    },
+  );
 });

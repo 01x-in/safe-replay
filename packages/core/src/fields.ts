@@ -9,9 +9,13 @@ const SECRET_NAME =
 const NAMING = ['name', 'id', 'placeholder', 'aria-label'];
 
 function hasSecretName(element: Element): boolean {
-  return NAMING.some((name) =>
-    SECRET_NAME.test((element.getAttribute(name) ?? '').replace(/([a-z\d])([A-Z])/g, '$1-$2')),
-  );
+  return NAMING.some((name) => {
+    // Splits names into words: "userPIN" and "OTPCode" become "user-PIN" and "OTP-Code".
+    const words = (element.getAttribute(name) ?? '')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+      .replace(/([a-z\d])([A-Z])/g, '$1-$2');
+    return SECRET_NAME.test(words);
+  });
 }
 
 const wasPassword = new WeakSet<Element>();

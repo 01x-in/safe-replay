@@ -21,16 +21,22 @@ export function redactPatterns(text: string): string {
   return redactPieces([text])[0] ?? '';
 }
 
-/** Start and end of each identifier, in order and without overlaps. */
-function findIdentifiers(text: string): { start: number; end: number }[] {
-  const found = PATTERNS.flatMap((pattern) =>
+interface Range {
+  start: number;
+  end: number;
+}
+
+const findIdentifiers = (text: string, offset: number): Range[] =>
+  PATTERNS.flatMap((pattern) =>
     [...text.matchAll(pattern)].map(({ index, 0: match }) => ({
-      start: index,
-      end: index + match.length,
+      start: offset + index,
+      end: offset + index + match.length,
     })),
-  ).sort((a, b) => a.start - b.start);
-  const merged: { start: number; end: number }[] = [];
-  for (const range of found) {
+  );
+
+function mergeRanges(ranges: Range[]): Range[] {
+  const merged: Range[] = [];
+  for (const range of ranges.sort((a, b) => a.start - b.start)) {
     const last = merged.at(-1);
     if (last && range.start < last.end) last.end = Math.max(last.end, range.end);
     else merged.push(range);
@@ -40,9 +46,16 @@ function findIdentifiers(text: string): { start: number; end: number }[] {
 
 /** Redacts texts that read as one, so an identifier split between them is found too. */
 export function redactPieces(pieces: readonly string[]): string[] {
-  const ranges = findIdentifiers(pieces.join(''));
-  if (ranges.length === 0) return [...pieces];
+  const found = findIdentifiers(pieces.join(''), 0);
   let offset = 0;
+  // Each piece is also checked alone: joined to its neighbour, "2" + "03/14/1962" is no date.
+  for (const piece of pieces) {
+    found.push(...findIdentifiers(piece, offset));
+    offset += piece.length;
+  }
+  const ranges = mergeRanges(found);
+  if (ranges.length === 0) return [...pieces];
+  offset = 0;
   return pieces.map((piece) => {
     const from = offset;
     offset += piece.length;
@@ -75,15 +88,18 @@ const URL_TOKEN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)/gi;
 const TEXT_DECLARATION =
   /((?:content|--[\w-]+)\s*:)((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^;}"'])*)/gi;
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
-const IMPORT = /(@import\s+)("[^"]*"|'[^']*')/gi;
-const FONT_URL = /\.(?:woff2?|ttf|otf)\b|data:(?:application\/)?(?:x-)?font/i;
+const IMPORT = /(@import\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi;
+const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
+const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
 
 const stripUrls = (css: string): string =>
   css
     .replace(URL_TOKEN, (token) => {
       const url = token.slice(4, -1).trim().replace(/^["']|["']$/g, '');
-      const safe = /^data:/i.test(url) ? url : cleanUrl(url);
-      return FONT_URL.test(safe) ? `url("${safe}")` : 'url("data:,")';
+      if (FONT_DATA.test(url)) return `url("${url.replaceAll('"', '%22')}")`;
+      const address = /^data:/i.test(url) ? '' : cleanUrl(url);
+      if (!FONT_FILE.test(address)) return 'url("data:,")';
+      return `url("${address.replaceAll('"', '%22')}")`;
     })
     .replace(
       IMPORT,
