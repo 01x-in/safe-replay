@@ -8,7 +8,7 @@ import {
   slack,
 } from '@safe-replay/server';
 import { replayToHtml } from '@safe-replay/viewer';
-import { type Log, type Send, askBackend, askPassword } from './access';
+import { type Log, type Send, askBackend, askPassword, limitPerMinute } from './access';
 import { adminPage, withBackLink } from './admin';
 import type { Store } from './files';
 import type { Settings } from './settings';
@@ -47,9 +47,11 @@ export function createApp(
   const [first, ...others] = found;
   if (!first) throw new Error('No destination is set up');
 
+  const { reports } = settings;
+  const withinLimit = 'perMinute' in reports ? limitPerMinute(reports.perMinute) : () => true;
   const report = createReportHandler({
     destinations: [first, ...others],
-    authorize: askBackend(settings.reportAuthUrl, send, log),
+    authorize: 'authUrl' in reports ? askBackend(reports.authUrl, send, log) : () => true,
     renderReplay: replayToHtml,
     ...(store && viewer
       ? {
@@ -62,7 +64,7 @@ export function createApp(
   });
   const mayWatch = viewer
     ? 'password' in viewer.access
-      ? askPassword(viewer.access.password)
+      ? askPassword(viewer.access.password, viewer.access.user)
       : askBackend(viewer.access.authUrl, send, log)
     : () => false;
   // Used when replays are not kept here: they are fetched from Linear instead.
@@ -95,7 +97,11 @@ export function createApp(
         },
       });
     }
-    const response = await report(request);
+    const response =
+      request.method === 'POST' && !withinLimit()
+        ? problem(429, 'Too many reports', 'Try again in a minute.')
+        : await report(request);
+    if (response.status === 429) response.headers.set('retry-after', '60');
     for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
     return response;
   }

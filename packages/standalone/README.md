@@ -7,17 +7,19 @@ GitHub with a **Watch replay** link. Nothing is sent to the makers of safe-repla
 
 If your backend is JavaScript, you do not need this. Use `@safe-replay/server` in your own routes.
 
-## 1. Let your backend decide who may report
+## 1. Choose who may report
 
-The container does not know your users, so it asks your backend. It passes on the user's
-`Authorization` and `Cookie` headers. Any 2xx answer allows the report. Everything else refuses it.
+You do not need to change your backend.
 
-With FastAPI, reuse your normal login check:
+**Only logged-in users (recommended).** Set `REPORT_AUTH_URL` to a route you already have that works
+only for logged-in users, such as `/api/me`. The container sends it a GET request with the user's
+`Authorization` and `Cookie` headers. Any 2xx answer allows the report. Everything else refuses it, and
+the content of the answer is ignored. Check that the route answers logged-out users with an error such
+as 401, not with 200 and an empty user.
 
-```python
-@app.get("/safe-replay/can-report", status_code=204)
-def can_report(user: User = Depends(current_user)) -> None: ...
-```
+**Everyone.** Set `ALLOW_ANONYMOUS_REPORTS=true` instead. People can then also report problems on
+pages before login. Nobody can watch replays without your team's login, but a script could send fake
+reports, so the number of reports per minute is limited.
 
 ## 2. Write the settings
 
@@ -25,12 +27,13 @@ Save this as `safe-replay.env`. Keep it out of git.
 
 ```bash
 ALLOWED_ORIGINS=https://app.example.com
-REPORT_AUTH_URL=http://api:8000/safe-replay/can-report
+REPORT_AUTH_URL=http://api:8000/api/me
 
 # Keep replays here, and let your team watch them
 DATA_DIR=/data
 LINK_ONLY=true
 PUBLIC_URL=https://replays.example.com
+VIEWER_USER=admin
 VIEWER_PASSWORD=
 
 # Optional: also create Linear issues
@@ -42,15 +45,18 @@ LINEAR_TEAM=ENG
 |---|---|
 | `ALLOWED_ORIGINS` | Addresses of your app, separated by commas. Other websites are refused |
 | `REPORT_AUTH_URL` | The route from step 1, as the container reaches it |
+| `ALLOW_ANONYMOUS_REPORTS` | `true` accepts reports without a login check. Use it instead of `REPORT_AUTH_URL` |
+| `REPORTS_PER_MINUTE` | Limit for reports without a login check, for all visitors together. Default 30 |
 | `DATA_DIR` | Folder for replays. Use `/data` and mount a volume there |
 | `RETENTION_DAYS` | Replays older than this are deleted. Default 30. `0` keeps them until you delete them |
+| `MAX_STORAGE_MB` | When the replays take up this much, new ones are not saved. Old ones are never deleted to make room. Default 1024. `0` means no limit |
 | `LINK_ONLY` | `true` sends Linear, Slack and GitHub only the text and the link. The replay stays on this server |
 | `LINEAR_API_KEY`, `LINEAR_TEAM` | Create Linear issues. `LINEAR_TEAM` is needed only if you are in several teams |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | Send to Slack. The bot needs `files:write`, or `chat:write` with `LINK_ONLY` |
 | `GITHUB_REPLAY_TOKEN`, `GITHUB_ISSUE_REPO`, `GITHUB_REPLAY_REPO` | Create GitHub issues. `GITHUB_REPLAY_REPO` is not needed with `LINK_ONLY` |
 | `PUBLIC_URL` | Address of this container, as your team's browsers reach it. Open it to see the list |
-| `VIEWER_PASSWORD` | One password for your team, at least 16 characters. The browser asks for it |
-| `VIEWER_AUTH_URL` | Instead of a password: a route like step 1 that allows only people who may watch |
+| `VIEWER_USER`, `VIEWER_PASSWORD` | One login that your team shares. The password needs at least 16 characters. Without `VIEWER_USER`, any user name works |
+| `VIEWER_AUTH_URL` | Instead of a password: a route in your backend that answers 2xx only for people who may watch |
 | `LINK_SECRET` | Without `DATA_DIR` only: signs the links instead of the Linear key, so they survive a key change. At least 32 characters |
 | `PORT` | Default 8080 |
 
@@ -124,6 +130,9 @@ Slack and GitHub get no link.
   replay cannot be saved here, nothing is sent and the user is asked to try again.
 - Replays are masked but not encrypted on disk. Use an encrypted volume if your rules need it.
 
-- `VIEWER_PASSWORD` is shared by everyone, and wrong guesses are not limited. Use a long random one.
+- The login is shared by the whole team, and wrong guesses are not limited. Use a long random password,
+  and change it when someone leaves. There are no separate users yet.
+- With `ALLOW_ANONYMOUS_REPORTS`, someone who sends many fake reports can use up the limit, so real
+  reports are refused until the next minute.
 - Anyone who can open the list can also delete replays.
 - The container needs outgoing access to Linear, Slack or GitHub.

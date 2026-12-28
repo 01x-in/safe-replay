@@ -31,17 +31,32 @@ export function askBackend(url: string, send: Send, log: Log) {
 
 const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
 
-/** Shows the browser's own login box. Any user name works. */
-export function askPassword(password: string) {
-  const expected = digest(password);
+/** Shows the browser's own login box. Without `user`, any user name works. */
+export function askPassword(password: string, user?: string) {
+  const expected = digest(user ? `${user}:${password}` : password);
   return (request: Request): true | Response => {
     const [scheme, encoded = ''] = (request.headers.get('authorization') ?? '').split(' ');
     const decoded = Buffer.from(encoded, 'base64').toString();
-    const given = decoded.slice(decoded.indexOf(':') + 1);
+    const given = user ? decoded : decoded.slice(decoded.indexOf(':') + 1);
     if (scheme?.toLowerCase() === 'basic' && timingSafeEqual(digest(given), expected)) return true;
     return new Response('A password is needed to watch replays.', {
       status: 401,
       headers: { 'www-authenticate': 'Basic realm="safe-replay", charset="UTF-8"' },
     });
+  };
+}
+
+/** Counts everyone together: behind a proxy, one visitor cannot be told from another. */
+export function limitPerMinute(limit: number): () => boolean {
+  let started = 0;
+  let count = 0;
+  return () => {
+    const now = Date.now();
+    if (now - started >= 60_000) {
+      started = now;
+      count = 0;
+    }
+    count += 1;
+    return count <= limit;
   };
 }

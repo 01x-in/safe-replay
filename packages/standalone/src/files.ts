@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { access, constants, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Report } from '@safe-replay/server';
 import * as z from 'zod/mini';
@@ -30,7 +30,7 @@ const isMissing = (error: unknown): boolean =>
   error instanceof Error && 'code' in error && error.code === 'ENOENT';
 
 /** One folder per replay, readable only by this server's user. */
-export async function folderStore(folder: string): Promise<Store> {
+export async function folderStore(folder: string, maxBytes = Infinity): Promise<Store> {
   try {
     await mkdir(folder, { recursive: true, mode: 0o700 });
     await readdir(folder);
@@ -48,8 +48,25 @@ export async function folderStore(folder: string): Promise<Store> {
     }
   }
 
+  async function usedBytes(): Promise<number> {
+    const entries = await readdir(folder, { recursive: true, withFileTypes: true });
+    const sizes = entries
+      .filter((entry) => entry.isFile())
+      .map(async ({ parentPath, name }) => {
+        try {
+          return (await stat(join(parentPath, name))).size;
+        } catch {
+          return 0; // Deleted a moment ago.
+        }
+      });
+    return (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0);
+  }
+
   const store: Store = {
     async save(report, html, savedAt = Date.now()) {
+      if (maxBytes < Infinity && (await usedBytes()) + html.byteLength > maxBytes) {
+        throw new Error('Storage is full. Delete replays, or raise MAX_STORAGE_MB');
+      }
       const id = randomBytes(16).toString('hex');
       const { title, description, route } = report;
       const draft = join(folder, `.new-${id}`);

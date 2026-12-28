@@ -13,12 +13,23 @@ function isAddress(value: string | undefined): boolean {
 }
 const address = text.check(z.refine(isAddress, 'must be a full http:// or https:// address'));
 
+const flag = text.check(
+  z.refine((value) => !value || /^(true|false)$/.test(value), 'must be true or false'),
+);
+
 const EnvSchema = z.object({
   PORT: text.check(z.refine((value) => !value || /^\d{1,5}$/.test(value), 'must be a number')),
   ALLOWED_ORIGINS: text,
   REPORT_AUTH_URL: address,
+  ALLOW_ANONYMOUS_REPORTS: flag,
+  REPORTS_PER_MINUTE: text.check(
+    z.refine((value) => !value || /^[1-9]\d{0,4}$/.test(value), 'must be a number from 1'),
+  ),
   PUBLIC_URL: address,
   VIEWER_AUTH_URL: address,
+  VIEWER_USER: text.check(
+    z.refine((value) => !value?.includes(':'), 'cannot contain a colon'),
+  ),
   VIEWER_PASSWORD: text.check(
     z.refine((value) => !value || value.length >= 16, 'must have at least 16 characters'),
   ),
@@ -29,9 +40,10 @@ const EnvSchema = z.object({
   RETENTION_DAYS: text.check(
     z.refine((value) => !value || /^\d{1,5}$/.test(value), 'must be a number of days'),
   ),
-  LINK_ONLY: text.check(
-    z.refine((value) => !value || /^(true|false)$/.test(value), 'must be true or false'),
+  MAX_STORAGE_MB: text.check(
+    z.refine((value) => !value || /^\d{1,8}$/.test(value), 'must be a number of megabytes'),
   ),
+  LINK_ONLY: flag,
   LINEAR_API_KEY: text,
   LINEAR_TEAM: text,
   SLACK_BOT_TOKEN: text,
@@ -41,12 +53,15 @@ const EnvSchema = z.object({
   GITHUB_REPLAY_REPO: text,
 });
 
+/** `user` is missing when any user name may be typed. */
+export type ViewerAccess = { authUrl: string } | { password: string; user?: string };
+
 export interface Settings {
   port: number;
   /** Websites whose pages may send reports. */
   origins: string[];
-  /** Address in the team's own backend that says whether this user may report. */
-  reportAuthUrl: string;
+  /** Who may report: the team's own backend decides, or everyone may, up to a limit. */
+  reports: { authUrl: string } | { perMinute: number };
   linear?: { apiKey: string; team?: string; linkSecret?: string };
   slack?: { token: string; channelId: string };
   github?: { token: string; repo: string; replayRepo?: string };
@@ -54,8 +69,10 @@ export interface Settings {
   linkOnly: boolean;
   /** Present when replays are kept here. `keepDays: 0` keeps them until someone deletes them. */
   files?: { folder: string; keepDays: number };
+  /** New replays are refused when the folder would grow past this. */
+  maxStorageBytes: number;
   /** Present when the team can watch replays on this server. */
-  viewer?: { publicUrl: string; access: { authUrl: string } | { password: string } };
+  viewer?: { publicUrl: string; access: ViewerAccess };
 }
 
 function readOrigin(value: string): string | null {
@@ -106,12 +123,22 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   if (origins.length === 0 || origins.includes(null)) {
     problems.push('ALLOWED_ORIGINS must list your app, such as https://app.example.com');
   }
-  if (!env.REPORT_AUTH_URL) {
-    problems.push('REPORT_AUTH_URL is missing. Without it, anyone could post to your tracker');
+  const anyone = env.ALLOW_ANONYMOUS_REPORTS === 'true';
+  if (anyone && env.REPORT_AUTH_URL) {
+    problems.push('set only one of REPORT_AUTH_URL and ALLOW_ANONYMOUS_REPORTS');
+  }
+  if (!anyone && !env.REPORT_AUTH_URL) {
+    problems.push(
+      'REPORT_AUTH_URL is missing. Set it to a route that only logged-in users can open, or set ALLOW_ANONYMOUS_REPORTS=true to accept reports from anyone',
+    );
+  }
+  if (!anyone && env.REPORTS_PER_MINUTE) {
+    problems.push('REPORTS_PER_MINUTE works only with ALLOW_ANONYMOUS_REPORTS=true');
   }
 
-  const { VIEWER_AUTH_URL: authUrl, VIEWER_PASSWORD: password } = env;
+  const { VIEWER_AUTH_URL: authUrl, VIEWER_USER: user, VIEWER_PASSWORD: password } = env;
   if (authUrl && password) problems.push('set only one of VIEWER_PASSWORD and VIEWER_AUTH_URL');
+  if (user && !password) problems.push('VIEWER_USER needs VIEWER_PASSWORD');
   if (env.PUBLIC_URL && !authUrl && !password) {
     problems.push('PUBLIC_URL needs VIEWER_PASSWORD or VIEWER_AUTH_URL, to say who may watch');
   }
@@ -123,12 +150,18 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   }
   if (problems.length > 0) throw new Error(`Settings:\n- ${problems.join('\n- ')}`);
 
-  const access = authUrl ? { authUrl } : { password: password ?? '' };
+  const access: ViewerAccess = authUrl
+    ? { authUrl }
+    : { password: password ?? '', ...(user ? { user } : {}) };
+  const maxStorageMb = Number(env.MAX_STORAGE_MB ?? 1024);
   return {
     port: Number(env.PORT ?? 8080),
     origins: origins.filter((origin) => origin !== null),
-    reportAuthUrl: env.REPORT_AUTH_URL ?? '',
+    reports: anyone
+      ? { perMinute: Number(env.REPORTS_PER_MINUTE ?? 30) }
+      : { authUrl: env.REPORT_AUTH_URL ?? '' },
     linkOnly,
+    maxStorageBytes: maxStorageMb > 0 ? maxStorageMb * 1024 * 1024 : Infinity,
     ...(env.LINEAR_API_KEY
       ? {
           linear: {
