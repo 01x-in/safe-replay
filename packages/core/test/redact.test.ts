@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { maskText, redactPatterns, redactPieces, sanitizeCss } from '../src/redact';
+import { maskText, redactPatterns, redactPieces, sanitizeCss, sanitizeCssValue } from '../src/redact';
 
 describe('redactPatterns', () => {
   it.each([
@@ -66,8 +66,27 @@ describe('addresses in stylesheets', () => {
     ['an image that mentions a font', '.a{background:url("data:image/svg+xml,<text>ZQT.woff2</text>")}'],
     ['a page that mentions a font type', '.a{background:url("data:text/html,ZQT data:font")}'],
     ['a path that only contains a font name', '.a{background:url(/a.woff2/ZQT.png)}'],
+    ['a string that holds a comment start', '.a::after{content:"ZQT /* ward"} .b{color:red}'],
+    ['a string between comment marks', '.a::after{content:"ZQT /*"} .b::after{content:"*/ ZQT"}'],
+    ['a string that never ends', '.a::after{content:"ZQT ward'],
+    ['a string after an escaped quote', '.a{--x:a\\"b;content:"ZQT"}'],
+    ['an address that never ends', '.a{background:url(https://cdn.test/ZQT'],
+    ['an address with an escaped quote', '.a{background:url("/a\\")?token=ZQT")}'],
+    ['an import that never ends', '@import "https://cdn.test/a.css?token=ZQT'],
+    ['a comment', '.a{color:red}/* ZQT */.b{color:red}/* ZQT'],
   ])('cleans %s', (_name, css) => {
     expect(sanitizeCss(css)).not.toContain('ZQT');
+  });
+
+  it('keeps the rules after a string or address that holds a comment start', () => {
+    const css = '.a::after{content:"/*"}.b{src:url(https://cdn.test/*/a.woff2)}.c{color:red}';
+    const clean = sanitizeCss(css);
+    expect(clean).toContain('.c{color:red}');
+    expect(clean).toContain('https://cdn.test/*/a.woff2');
+  });
+
+  it('removes comments from inline styles', () => {
+    expect(sanitizeCssValue('color: red /* ZQT */; width: 1px')).toBe('color: red ; width: 1px');
   });
 
   it.each(['data:font/woff2;base64,AAAA', 'data:application/x-font-ttf;base64,AAAA'])(

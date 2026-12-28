@@ -117,14 +117,20 @@ export function watchCommittedValues(onEditorLeft: (editor: Element) => void): F
  * until the user leaves the field. Frames and shadow roots need no listener: they stay masked.
  */
 function isBeingTyped(element: Element): boolean {
-  const root = element.getRootNode();
-  // No `instanceof` here: elements inside a frame have their own classes.
-  const active =
-    'host' in root ? (root as ShadowRoot).activeElement : element.ownerDocument.activeElement;
-  if (!active) return false;
-  if (active === element && isTextField(active)) return committed.get(active) !== active.value;
-  // A field can also sit inside an editor, whose text is then still unfinished.
-  return editorAround(active)?.contains(element) ?? false;
+  // Each shadow root around the element has a focused element of its own.
+  let scope: Element | null = element;
+  while (scope) {
+    const root: Node = scope.getRootNode();
+    // No `instanceof` here: elements inside a frame have their own classes.
+    const shadow: ShadowRoot | null = 'host' in root ? (root as ShadowRoot) : null;
+    const active = shadow ? shadow.activeElement : scope.ownerDocument.activeElement;
+    if (active === element && isTextField(active)) return committed.get(active) !== active.value;
+    // A field can also sit inside an editor, whose text is then still unfinished.
+    const editor = active && editorAround(active);
+    if (editor && editorAround(element) === editor) return true;
+    scope = shadow?.host ?? null;
+  }
+  return false;
 }
 
 /** Whether text on the page, or the value of a field, may be recorded after redaction. */

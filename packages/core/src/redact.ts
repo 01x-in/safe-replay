@@ -95,19 +95,34 @@ export function maskText(text: string): string {
   return text.replace(/\S/g, '*');
 }
 
-const QUOTED = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
-const URL_TOKEN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)/gi;
-const TEXT_DECLARATION =
-  /((?:content|--[\w-]+)\s*:)((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^;}"'])*)/gi;
+// Text that never ends counts up to the end of the input, so that nothing is left unmasked.
+const ESCAPE = String.raw`\\(?:[\s\S]|$)`;
+const STRING = `"(?:${ESCAPE}|[^"\\\\])*(?:"|$)|'(?:${ESCAPE}|[^'\\\\])*(?:'|$)`;
+const URL_FUNCTION = `url\\(\\s*(?:(?:${STRING})[^)]*|(?:${ESCAPE}|[^)\\\\])*)(?:\\)|$)`;
+
+const URL_TOKEN = new RegExp(URL_FUNCTION, 'gi');
+const STRING_OR_ESCAPE = new RegExp(`${STRING}|${ESCAPE}`, 'g');
+// Strings and addresses can hold comment marks, so they are matched first.
+const COMMENT = new RegExp(`${STRING}|${URL_FUNCTION}|${ESCAPE}|/\\*[\\s\\S]*?(?:\\*/|$)`, 'gi');
+const TEXT_DECLARATION = new RegExp(
+  `((?:content|--[\\w-]+)\\s*:)((?:${STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
+  'gi',
+);
+const IMPORT = new RegExp(`(@import\\s*)(${STRING})`, 'gi');
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
-const IMPORT = /(@import\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
+
+const stripComments = (css: string): string =>
+  css.replace(COMMENT, (token) => (token.startsWith('/*') ? '' : token));
 
 const stripUrls = (css: string): string =>
   css
     .replace(URL_TOKEN, (token) => {
-      const url = token.slice(4, -1).trim().replace(/^["']|["']$/g, '');
+      const url = token
+        .replace(/^url\(|\)$/gi, '')
+        .trim()
+        .replace(/^["']|["']$/g, '');
       if (FONT_DATA.test(url)) return `url("${url.replaceAll('"', '%22')}")`;
       const address = /^data:/i.test(url) ? '' : cleanUrl(url);
       if (!FONT_FILE.test(address)) return 'url("data:,")';
@@ -115,17 +130,19 @@ const stripUrls = (css: string): string =>
     })
     .replace(
       IMPORT,
-      (_match, start: string, url: string) => `${start}"${cleanUrl(url.slice(1, -1))}"`,
+      (_match, start: string, url: string) => `${start}"${cleanUrl(url.slice(1, -1)).replaceAll('"', '%22')}"`,
     );
 
 const maskStrings = (css: string): string =>
-  css.replace(QUOTED, (value) =>
-    ICON_ESCAPE.test(value) ? value : `"${'*'.repeat(Math.max(0, value.length - 2))}"`,
+  css.replace(STRING_OR_ESCAPE, (value) =>
+    value.startsWith('\\') || ICON_ESCAPE.test(value)
+      ? value
+      : `"${'*'.repeat(Math.max(0, value.length - 2))}"`,
   );
 
 /** Stylesheets: drop image URLs, and mask text that CSS puts on the page. */
 export function sanitizeCss(css: string): string {
-  return stripUrls(css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')).replace(
+  return stripUrls(stripComments(css)).replace(
     TEXT_DECLARATION,
     (_match, property: string, value: string) => property + maskStrings(value),
   );
@@ -133,5 +150,5 @@ export function sanitizeCss(css: string): string {
 
 /** Inline styles and single values, which are more likely to hold live data. */
 export function sanitizeCssValue(value: string): string {
-  return maskStrings(stripUrls(value));
+  return maskStrings(stripUrls(stripComments(value)));
 }

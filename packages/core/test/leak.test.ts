@@ -453,6 +453,29 @@ describe('PHI leak test in a real browser', () => {
     expect(canaries(text)).toEqual([]);
   });
 
+  it.each([
+    ['while typing', []],
+    ['after moving to the outer editor', ['#line']],
+  ])('keeps an editor in the shadow root of another editor masked %s', async (_name, next) => {
+    const text = await recordPage(
+      '<div id="field" contenteditable data-phi-allow><p id="line">x</p><div id="host"></div></div>',
+      async (target) => {
+        await target.evaluate(() => {
+          const root = document.getElementById('host')?.attachShadow({ mode: 'open' });
+          const inner = document.createElement('div');
+          inner.id = 'inner';
+          inner.contentEditable = 'true';
+          inner.textContent = 'x';
+          root?.append(inner);
+        });
+        await target.locator('#inner').click();
+        await target.keyboard.type('zqperson@exam');
+        for (const place of next) await target.locator(place).click();
+      },
+    );
+    expect(text).not.toMatch(/zqp/);
+  });
+
   it('records an editor that the user leaves from a control in a shadow root', async () => {
     const text = await recordPage(
       `<div id="field" contenteditable data-phi-allow><p id="line">x</p><span id="host"></span></div>
