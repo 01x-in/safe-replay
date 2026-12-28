@@ -117,7 +117,8 @@ function isBeingTyped(element: Element): boolean {
   const active =
     'host' in root ? (root as ShadowRoot).activeElement : element.ownerDocument.activeElement;
   if (!active) return false;
-  if (isTextField(active)) return active === element && committed.get(active) !== active.value;
+  if (active === element && isTextField(active)) return committed.get(active) !== active.value;
+  // A field can also sit inside an editor, whose text is then still unfinished.
   return editorAround(active)?.contains(element) ?? false;
 }
 

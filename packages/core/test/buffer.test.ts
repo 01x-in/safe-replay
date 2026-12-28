@@ -121,4 +121,79 @@ describe('dropOldInteractions', () => {
     // The buffer keeps using these events, for example for a second report.
     expect(JSON.stringify(events)).toBe(before);
   });
+
+  describe('content that was removed before the window', () => {
+    const text = (id: number, textContent: string): object => ({ type: 3, id, textContent });
+    const element = (id: number, attributes: object, ...childNodes: object[]): object => ({
+      type: 2,
+      id,
+      tagName: 'div',
+      attributes,
+      childNodes,
+    });
+    const mutation = (parts: object): object => ({
+      source: 0,
+      adds: [],
+      removes: [],
+      attributes: [],
+      texts: [],
+      ...parts,
+    });
+    const add = (parentId: number, node: object): object =>
+      mutation({ adds: [{ parentId, nextId: null, node }] });
+    const remove = (parentId: number, id: number): object =>
+      mutation({ removes: [{ parentId, id }] });
+    const snapshot = {
+      type: 2,
+      timestamp: 1,
+      data: {
+        initialOffset: { top: 0, left: 0 },
+        node: element(1, {}, element(2, {}, element(3, {}, text(4, 'start'))), element(9, {})),
+      },
+    } as object as MaskedEvent;
+    const keep = (...changes: object[]): string =>
+      JSON.stringify(
+        dropOldInteractions(
+          [meta(0), snapshot, ...changes.map((data, index) => change(index + 2, data))],
+          50,
+        ),
+      );
+
+    it.each([
+      ['text changed inside it', mutation({ texts: [{ id: 4, value: 'OLD' }] })],
+      ['a value typed inside it', { source: 5, id: 3, text: 'OLD', isChecked: false }],
+      ['a title set inside it', mutation({ attributes: [{ id: 3, attributes: { title: 'OLD' } }] })],
+      ['an element added inside it', add(3, element(7, { title: 'OLD' }, text(8, 'OLD')))],
+    ])('drops %s', (_name, data) => {
+      expect(keep(data, remove(1, 2))).not.toContain('OLD');
+      expect(keep(data)).toContain('OLD');
+    });
+
+    it('drops what an element held before it was removed and added again', () => {
+      const kept = keep(
+        { source: 5, id: 3, text: 'OLD', isChecked: false },
+        mutation({ attributes: [{ id: 3, attributes: { title: 'OLD' } }] }),
+        remove(2, 3),
+        add(9, element(3, { value: 'new value' })),
+        add(3, text(4, 'new text')),
+      );
+      expect(kept).not.toContain('OLD');
+      expect(kept).toContain('new value');
+      expect(kept).toContain('new text');
+    });
+
+    it('keeps content that only moved to another place', () => {
+      const kept = keep(
+        mutation({
+          removes: [{ parentId: 2, id: 3 }],
+          adds: [
+            { parentId: 9, nextId: null, node: element(3, {}) },
+            { parentId: 3, nextId: null, node: text(4, 'moved') },
+          ],
+        }),
+        remove(1, 2),
+      );
+      expect(kept).toContain('moved');
+    });
+  });
 });

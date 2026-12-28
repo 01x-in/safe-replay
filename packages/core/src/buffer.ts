@@ -48,12 +48,66 @@ const INTERACTIONS = new Set<IncrementalSource>([
 
 const CONTENT = ['value', 'checked', 'selected', 'title', 'alt', 'placeholder', 'aria-label', 'label'];
 
+/** The ids of the nodes that are on the page after these events, or null without a snapshot. */
+function findAttached(events: MaskedEvent[]): Set<number> | null {
+  const children = new Map<number, Set<number>>();
+  const parents = new Map<number, number>();
+  let root: number | undefined;
+
+  const detach = (id: number): void => {
+    const parent = parents.get(id);
+    if (parent !== undefined) children.get(parent)?.delete(id);
+    parents.delete(id);
+  };
+  const attach = (id: number, parent: number): void => {
+    detach(id);
+    parents.set(id, parent);
+    const siblings = children.get(parent) ?? new Set();
+    children.set(parent, siblings.add(id));
+  };
+  const attachChildren = (node: serializedNodeWithId): void => {
+    if (!('childNodes' in node)) return;
+    for (const child of node.childNodes) {
+      attach(child.id, node.id);
+      attachChildren(child);
+    }
+  };
+
+  for (const event of events) {
+    if (event.type === EventType.FullSnapshot) {
+      children.clear();
+      parents.clear();
+      root = event.data.node.id;
+      attachChildren(event.data.node);
+    } else if (
+      event.type === EventType.IncrementalSnapshot &&
+      event.data.source === IncrementalSource.Mutation
+    ) {
+      for (const { id } of event.data.removes) detach(id);
+      for (const { node, parentId } of event.data.adds) {
+        attach(node.id, parentId);
+        attachChildren(node);
+      }
+    }
+  }
+
+  if (root === undefined) return null;
+  // A set also visits what is added while it is being walked.
+  const attached = new Set([root]);
+  for (const id of attached) for (const child of children.get(id) ?? []) attached.add(child);
+  return attached;
+}
+
 /**
  * Walks back in time and removes what a later change replaced, so that only the state at the start
  * of the window remains. Returns copies, because the buffer keeps the originals.
  */
 class LatestState {
   private readonly seen = new Set<string>();
+  private readonly recordedAgain = new Set<number>();
+
+  /** `attached` holds the nodes that are still on the page at the start of the window. */
+  constructor(private readonly attached: Set<number> | null) {}
 
   /** True the first time, which is the latest because this walks back in time. */
   isLatest(key: string): boolean {
@@ -62,18 +116,27 @@ class LatestState {
     return true;
   }
 
+  /** Whether the node was removed later, or was recorded again in full. */
+  private isObsolete(id: number): boolean {
+    return this.attached?.has(id) === false || this.recordedAgain.has(id);
+  }
+
   field(id: number): boolean {
+    if (this.isObsolete(id)) return false;
     this.seen.add(`attribute:${id}:value`).add(`attribute:${id}:checked`);
     return this.isLatest(`field:${id}`);
   }
 
   mutation(data: mutationData): mutationData {
     // In the order opposite to playback, which removes, then adds, then changes nodes.
-    const texts = data.texts.filter((text) => this.isLatest(`text:${text.id}`));
+    const texts = data.texts.filter(
+      ({ id }) => !this.isObsolete(id) && this.isLatest(`text:${id}`),
+    );
     const attributes = data.attributes.map((change) => ({
       ...change,
       attributes: Object.fromEntries(
         Object.entries(change.attributes).filter(([name, value]) => {
+          if (this.isObsolete(change.id) && CONTENT.includes(name)) return false;
           const key = `attribute:${change.id}:${name}`;
           // A style object holds only the properties that changed, so it replaces nothing.
           if (value !== null && typeof value === 'object') return !this.seen.has(key);
@@ -83,33 +146,36 @@ class LatestState {
     }));
     const adds = [...data.adds]
       .reverse()
-      .map((add) => ({ ...add, node: this.node(add.node) }))
+      .map((add) => ({
+        ...add,
+        node: this.node(add.node, this.seen.has(`field:${add.parentId}`)),
+      }))
       .reverse();
-    for (const { id } of data.removes) this.seen.add(`removed:${id}`);
     return { ...data, texts, attributes, adds };
   }
 
-  node(input: serializedNodeWithId, gone = false, unselected = false): serializedNodeWithId {
-    const removed = gone || this.seen.has(`removed:${input.id}`);
+  node(input: serializedNodeWithId, unselected = false): serializedNodeWithId {
+    const obsolete = this.isObsolete(input.id);
+    this.recordedAgain.add(input.id);
     switch (input.type) {
       case NodeType.Text: {
         const latest = this.isLatest(`text:${input.id}`);
-        return latest && !removed ? input : { ...input, textContent: '' };
+        return latest && !obsolete ? input : { ...input, textContent: '' };
       }
       case NodeType.Element: {
         const chosenLater = unselected || this.seen.has(`field:${input.id}`);
         const attributes = Object.fromEntries(
           Object.entries(input.attributes).filter(([name]) => {
-            if (removed && CONTENT.includes(name)) return false;
+            if (obsolete && CONTENT.includes(name)) return false;
             if (chosenLater && name === 'selected') return false;
             return this.isLatest(`attribute:${input.id}:${name}`);
           }),
         );
-        const childNodes = input.childNodes.map((child) => this.node(child, removed, chosenLater));
+        const childNodes = input.childNodes.map((child) => this.node(child, chosenLater));
         return { ...input, attributes, childNodes };
       }
       case NodeType.Document:
-        return { ...input, childNodes: input.childNodes.map((child) => this.node(child, removed)) };
+        return { ...input, childNodes: input.childNodes.map((child) => this.node(child)) };
       default:
         return input;
     }
@@ -122,7 +188,8 @@ class LatestState {
  * replaced or removed before the window began.
  */
 export function dropOldInteractions(events: MaskedEvent[], start: number): MaskedEvent[] {
-  const state = new LatestState();
+  const old = events.filter((event) => event.timestamp < start);
+  const state = new LatestState(findAttached(old));
   const kept: MaskedEvent[] = [];
   for (const event of [...events].reverse()) {
     if (event.timestamp >= start) {

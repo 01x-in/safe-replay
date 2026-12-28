@@ -399,6 +399,18 @@ describe('PHI leak test in a real browser', () => {
     },
   );
 
+  it('keeps an editor masked while a field inside it has focus', async () => {
+    const text = await recordPage(
+      '<div id="field" contenteditable data-phi-allow><p id="line">x</p><input id="inner"></div>',
+      async (target) => {
+        await target.locator('#line').click();
+        await target.keyboard.type('zqperson@exam');
+        await target.locator('#inner').focus();
+      },
+    );
+    expect(text).not.toContain('zqp');
+  });
+
   it('updates unchanged text when the text next to it changes what is redacted', async () => {
     const text = await recordPage(
       `<p data-phi-allow><span>zqjane</span><i id="a">@example.org</i></p>
