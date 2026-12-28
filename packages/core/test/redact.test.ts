@@ -168,6 +168,20 @@ describe('addresses in stylesheets', () => {
     expect(sanitizeCssValue(css)).not.toContain('ZQT');
   });
 
+  it.each(['input[value="N/A"]', '[title=ZQT]', '[class="mrn-123-45-6789"]', '.mrn-123-45-6789'])(
+    'does not make %s match other elements',
+    (selector) => {
+      const clean = sanitizeCss(`${selector}{color:red}`);
+      expect(clean).toContain('safe-replay-removed');
+      expect(clean).not.toMatch(/""|N\/A|ZQT|6789/);
+    },
+  );
+
+  it('keeps selectors for empty values', () => {
+    const css = `input[value=""]{color:red}[title='']{color:red}`;
+    expect(sanitizeCss(css)).toBe(css);
+  });
+
   it('keeps font names in rules for classes with escapes', () => {
     const css = `.sm\\:heading:hover{font-family:"Open Sans"}
       .a>.\\32xl\\:p:hover,.content:hover,#content:hover{font-family:"Open Sans"}`;
@@ -190,4 +204,19 @@ describe('addresses in stylesheets', () => {
       expect(sanitizeCss(`@font-face{src:url(${url})}`)).toContain(url);
     },
   );
+});
+
+describe('long texts', () => {
+  it.each(['a', '1', 'a.', '+', 'mrn-', 'mrn ', 'a@b.c+'])('reads many %j without freezing', (unit) => {
+    const text = unit.repeat(60_000 / unit.length);
+    const start = performance.now();
+    redactPatterns(text);
+    sanitizeCss(`.${'\\61 '.repeat(15_000)}{color:red}`);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it('finds emails that touch each other, and labels before a value with a digit', () => {
+    expect(redactPatterns('to a@b.co+x@y.com now')).toBe('to [redacted] now');
+    expect(redactPatterns('mrn-mrn 5, MRN: ab-7, mrn none')).toBe('mrn-[redacted], [redacted], mrn none');
+  });
 });

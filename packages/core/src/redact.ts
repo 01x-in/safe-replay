@@ -6,8 +6,9 @@ const MONTH =
   '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
 
 const PATTERNS: readonly RegExp[] = [
-  /[\w.+%-]+@[\w-]+(?:\.[\w-]+)+/g,
-  /\b(?:MRN|SSN|DOB|(?:member|patient|account|policy)\s+(?:id|no|number))\b\s*[:#]?\s*(?=[\w-]*\d)[\w-]+/gi,
+  // Starts only where a word starts: trying every letter of a long text would freeze the page.
+  // The last part finds an address that touches the one before it.
+  /(?<![\w.+%-])[\w.+%-]+@[\w-]+(?:\.[\w-]+)+(?:[\w.+%-]+@[\w-]+(?:\.[\w-]+)+)*/g,
   /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
   // Seven or more digits, however grouped: SSN, phone, card, ZIP+4, record numbers.
   /\+?\(?\d(?:[\s().-]{0,2}\d){6,}/g,
@@ -17,6 +18,9 @@ const PATTERNS: readonly RegExp[] = [
   new RegExp(`\\b${MONTH}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?\\b`, 'gi'),
   new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH}\\.?(?:,?\\s+\\d{4})?\\b`, 'gi'),
 ];
+
+const LABEL =
+  /\b(?:MRN|SSN|DOB|(?:member|patient|account|policy)\s+(?:id|no|number))\b\s*(?:[:#]\s*)?/gi;
 
 /** Removes identifiers with a recognisable format. It cannot find names. */
 export function redactPatterns(text: string): string {
@@ -29,17 +33,43 @@ interface Range {
 }
 
 // Where texts touch, a word can start or end in the middle of the joined text.
-const UNBOUNDED = PATTERNS.map(
-  (pattern) => new RegExp(pattern.source.replaceAll('\\b', ''), pattern.flags),
-);
+const withoutBounds = (pattern: RegExp): RegExp =>
+  new RegExp(pattern.source.replaceAll('\\b', ''), pattern.flags);
+const UNBOUNDED = PATTERNS.map(withoutBounds);
+const UNBOUNDED_LABEL = withoutBounds(LABEL);
 
-const findIdentifiers = (text: string, offset: number, patterns = PATTERNS): Range[] =>
-  patterns.flatMap((pattern) =>
-    [...text.matchAll(pattern)].map(({ index, 0: match }) => ({
-      start: offset + index,
-      end: offset + index + match.length,
-    })),
-  );
+/** Finds labels followed by a value with a digit, and reads each value only once. */
+function findLabelled(text: string, label: RegExp): Range[] {
+  const ranges: Range[] = [];
+  const word = /[\w-]+/y;
+  let end = 0;
+  let lastDigit = -1;
+  let done = 0;
+  for (const match of text.matchAll(label)) {
+    const valueStart = match.index + match[0].length;
+    if (match.index < done) continue;
+    if (valueStart >= end) {
+      word.lastIndex = valueStart;
+      end = valueStart + (word.exec(text)?.[0].length ?? 0);
+      lastDigit = end - 1;
+      while (lastDigit >= valueStart && !/\d/.test(text.charAt(lastDigit))) lastDigit--;
+    }
+    if (lastDigit < valueStart) continue;
+    ranges.push({ start: match.index, end });
+    done = end;
+  }
+  return ranges;
+}
+
+const findIdentifiers = (text: string, patterns = PATTERNS, label = LABEL): Range[] =>
+  patterns
+    .flatMap((pattern) =>
+      [...text.matchAll(pattern)].map(({ index, 0: match }) => ({
+        start: index,
+        end: index + match.length,
+      })),
+    )
+    .concat(findLabelled(text, label));
 
 function mergeRanges(ranges: Range[]): Range[] {
   const merged: Range[] = [];
@@ -56,11 +86,13 @@ export function redactPieces(pieces: readonly string[]): string[] {
   const joined = pieces.join('');
   let found: Range[] = [];
   if (pieces.length > 1) {
-    found = findIdentifiers(joined, 0).concat(findIdentifiers(joined, 0, UNBOUNDED));
+    found = findIdentifiers(joined).concat(findIdentifiers(joined, UNBOUNDED, UNBOUNDED_LABEL));
   }
   let offset = 0;
   for (const piece of pieces) {
-    for (const range of findIdentifiers(piece, offset)) found.push(range);
+    for (const { start, end } of findIdentifiers(piece)) {
+      found.push({ start: offset + start, end: offset + end });
+    }
     offset += piece.length;
   }
   const ranges = mergeRanges(found);
@@ -149,6 +181,9 @@ function hasIdentifier(css: string): boolean {
   return redactPatterns(text) !== text;
 }
 
+// An empty value would match elements where the attribute is empty.
+const REMOVED_NAME = 'safe-replay-removed';
+
 const quote = (text: string): string => `"${text.replaceAll('"', '%22')}"`;
 
 /** Only fonts keep their address, because icons need them. */
@@ -176,10 +211,11 @@ function cleanCss(css: string, isValue: boolean): string {
       const { selector, attribute = '', value = '' } = groups;
       // Other attributes are not recorded, so their selectors cannot match in the replay anyway.
       const name = attribute.replace(/[|*]+$/, '').toLowerCase();
-      const isKept = !isText && STRUCTURAL.has(name) && !hasIdentifier(value);
-      return selector.replace(COMMENTS, '') + (isKept ? value : '""');
+      const isEmpty = value === '""' || value === "''";
+      const isKept = isEmpty || (!isText && STRUCTURAL.has(name) && !hasIdentifier(value));
+      return selector.replace(COMMENTS, '') + (isKept ? value : `"${REMOVED_NAME}"`);
     }
-    if (groups.name !== undefined) return hasIdentifier(token) ? 'redacted' : token;
+    if (groups.name !== undefined) return hasIdentifier(token) ? REMOVED_NAME : token;
     if (groups.string !== undefined) {
       if (isText) return ICON_ESCAPE.test(token) ? token : `"${'*'.repeat(token.length - 2)}"`;
       // An address can also be a plain string, as in `image-set("a.png" 1x)`.
