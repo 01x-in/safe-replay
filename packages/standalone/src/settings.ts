@@ -21,7 +21,6 @@ const EnvSchema = z.object({
   PORT: text.check(z.refine((value) => !value || /^\d{1,5}$/.test(value), 'must be a number')),
   ALLOWED_ORIGINS: text,
   REPORT_AUTH_URL: address,
-  ALLOW_ANONYMOUS_REPORTS: flag,
   REPORTS_PER_MINUTE: text.check(
     z.refine((value) => !value || /^[1-9]\d{0,4}$/.test(value), 'must be a number from 1'),
   ),
@@ -60,7 +59,7 @@ export interface Settings {
   port: number;
   /** Websites whose pages may send reports. */
   origins: string[];
-  /** Who may report: the team's own backend decides, or everyone may, up to a limit. */
+  /** Who may report: everyone, up to a limit, or whoever the team's own backend allows. */
   reports: { authUrl: string } | { perMinute: number };
   linear?: { apiKey: string; team?: string; linkSecret?: string };
   slack?: { token: string; channelId: string };
@@ -123,17 +122,8 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   if (origins.length === 0 || origins.includes(null)) {
     problems.push('ALLOWED_ORIGINS must list your app, such as https://app.example.com');
   }
-  const anyone = env.ALLOW_ANONYMOUS_REPORTS === 'true';
-  if (anyone && env.REPORT_AUTH_URL) {
-    problems.push('set only one of REPORT_AUTH_URL and ALLOW_ANONYMOUS_REPORTS');
-  }
-  if (!anyone && !env.REPORT_AUTH_URL) {
-    problems.push(
-      'REPORT_AUTH_URL is missing. Set it to a route that only logged-in users can open, or set ALLOW_ANONYMOUS_REPORTS=true to accept reports from anyone',
-    );
-  }
-  if (!anyone && env.REPORTS_PER_MINUTE) {
-    problems.push('REPORTS_PER_MINUTE works only with ALLOW_ANONYMOUS_REPORTS=true');
+  if (env.REPORT_AUTH_URL && env.REPORTS_PER_MINUTE) {
+    problems.push('REPORTS_PER_MINUTE has no effect with REPORT_AUTH_URL. Remove one of them');
   }
 
   const { VIEWER_AUTH_URL: authUrl, VIEWER_USER: user, VIEWER_PASSWORD: password } = env;
@@ -157,9 +147,9 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   return {
     port: Number(env.PORT ?? 8080),
     origins: origins.filter((origin) => origin !== null),
-    reports: anyone
-      ? { perMinute: Number(env.REPORTS_PER_MINUTE ?? 30) }
-      : { authUrl: env.REPORT_AUTH_URL ?? '' },
+    reports: env.REPORT_AUTH_URL
+      ? { authUrl: env.REPORT_AUTH_URL }
+      : { perMinute: Number(env.REPORTS_PER_MINUTE ?? 30) },
     linkOnly,
     maxStorageBytes: maxStorageMb > 0 ? maxStorageMb * 1024 * 1024 : Infinity,
     ...(env.LINEAR_API_KEY

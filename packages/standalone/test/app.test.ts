@@ -194,7 +194,6 @@ describe('settings', () => {
     ['no origins', { ALLOWED_ORIGINS: '' }, 'ALLOWED_ORIGINS'],
     ['any origin', { ALLOWED_ORIGINS: '*' }, 'ALLOWED_ORIGINS'],
     ['an origin with a path', { ALLOWED_ORIGINS: 'https://a.test/x' }, 'ALLOWED_ORIGINS'],
-    ['no report check', { REPORT_AUTH_URL: '' }, 'REPORT_AUTH_URL'],
     ['half of Slack', { SLACK_BOT_TOKEN: 'secret-token' }, 'SLACK_CHANNEL_ID'],
     ['a page without a check', { PUBLIC_URL: 'https://r.test' }, 'VIEWER_PASSWORD'],
     ['a check without a page', { VIEWER_PASSWORD: password }, 'PUBLIC_URL'],

@@ -15,7 +15,6 @@ const env = {
   VIEWER_PASSWORD: password,
   DATA_DIR: '/data',
 };
-const open = { ...env, ALLOW_ANONYMOUS_REPORTS: 'true' };
 const details = {
   title: 'Save fails',
   description: '',
@@ -56,7 +55,7 @@ const app = (settings: Record<string, string>, kept = store) =>
 
 describe('reports without a login check', () => {
   it('accepts a report without asking any backend, but not from other websites', async () => {
-    const handle = app(open);
+    const handle = app(env);
     expect((await handle(send())).status).toBe(201);
     expect((await handle(send('https://evil.test'))).status).toBe(403);
     expect(calls).toEqual([]);
@@ -64,7 +63,7 @@ describe('reports without a login check', () => {
   });
 
   it('still needs the login for watching', async () => {
-    const handle = app(open);
+    const handle = app(env);
     await handle(send());
     const id = (await store.list())[0]?.id;
     for (const path of ['/', `/replays/${id}`]) {
@@ -74,7 +73,7 @@ describe('reports without a login check', () => {
 
   it('accepts only so many a minute, then recovers', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000 });
-    const handle = app({ ...open, REPORTS_PER_MINUTE: '2' });
+    const handle = app({ ...env, REPORTS_PER_MINUTE: '2' });
     // Refused websites must not use up the limit.
     for (let i = 0; i < 5; i++) await handle(send('https://evil.test'));
     expect((await handle(send())).status).toBe(201);
@@ -126,7 +125,7 @@ describe('storage limit', () => {
   });
 
   it('tells the reporter that the report was not saved', async () => {
-    expect((await app(open, await folderStore(folder, 10))(send())).status).toBe(502);
+    expect((await app(env, await folderStore(folder, 10))(send())).status).toBe(502);
   });
 });
 
@@ -139,34 +138,31 @@ describe('shared login', () => {
     );
 
   it('checks the user name too when one is set', async () => {
-    const named = { ...open, VIEWER_USER: 'admin' };
+    const named = { ...env, VIEWER_USER: 'admin' };
     expect((await visit(named, 'admin', password)).status).toBe(200);
     expect((await visit(named, 'other', password)).status).toBe(401);
     expect((await visit(named, 'admin', 'wrong')).status).toBe(401);
-    expect((await visit(open, 'anyone', password)).status).toBe(200);
+    expect((await visit(env, 'anyone', password)).status).toBe(200);
   });
 });
 
 describe('settings', () => {
   const checked = { ...env, REPORT_AUTH_URL: 'http://api.test/me' };
   const wrong: [Record<string, string>, string][] = [
-    [env, 'ALLOW_ANONYMOUS_REPORTS'],
-    [{ ...checked, ALLOW_ANONYMOUS_REPORTS: 'true' }, 'only one of REPORT_AUTH_URL'],
-    [{ ...open, ALLOW_ANONYMOUS_REPORTS: 'yes' }, 'ALLOW_ANONYMOUS_REPORTS'],
-    [{ ...open, REPORTS_PER_MINUTE: '0' }, 'REPORTS_PER_MINUTE'],
+    [{ ...env, REPORTS_PER_MINUTE: '0' }, 'REPORTS_PER_MINUTE'],
     [{ ...checked, REPORTS_PER_MINUTE: '5' }, 'REPORTS_PER_MINUTE'],
-    [{ ...open, MAX_STORAGE_MB: 'big' }, 'MAX_STORAGE_MB'],
-    [{ ...open, VIEWER_USER: 'a:b' }, 'VIEWER_USER'],
-    [{ ...open, VIEWER_PASSWORD: '', VIEWER_USER: 'admin' }, 'VIEWER_PASSWORD'],
+    [{ ...env, MAX_STORAGE_MB: 'big' }, 'MAX_STORAGE_MB'],
+    [{ ...env, VIEWER_USER: 'a:b' }, 'VIEWER_USER'],
+    [{ ...env, VIEWER_PASSWORD: '', VIEWER_USER: 'admin' }, 'VIEWER_PASSWORD'],
   ];
   it.each(wrong)('explains what is wrong %#', (settings, message) => {
     expect(() => readSettings(settings)).toThrow(message);
   });
 
   it('has safe defaults', () => {
-    const { reports, maxStorageBytes } = readSettings(open);
+    const { reports, maxStorageBytes } = readSettings(env);
     expect(reports).toEqual({ perMinute: 30 });
     expect(maxStorageBytes).toBe(1024 * 1024 * 1024);
-    expect(readSettings({ ...open, MAX_STORAGE_MB: '0' }).maxStorageBytes).toBe(Infinity);
+    expect(readSettings({ ...env, MAX_STORAGE_MB: '0' }).maxStorageBytes).toBe(Infinity);
   });
 });

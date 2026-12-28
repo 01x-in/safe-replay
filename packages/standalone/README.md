@@ -5,48 +5,33 @@ container next to your backend. It receives reports, keeps the replays in a fold
 gives your team a page to list, watch and delete them. It can also create issues in Linear, Slack or
 GitHub with a **Watch replay** link. Nothing is sent to the makers of safe-replay.
 
-If your backend is JavaScript, you do not need this. Use `@safe-replay/server` in your own routes.
+You do not need to change your backend. If it is JavaScript, you can use `@safe-replay/server` in your
+own routes instead of this container.
 
-## 1. Choose who may report
-
-You do not need to change your backend.
-
-**Only logged-in users (recommended).** Set `REPORT_AUTH_URL` to a route you already have that works
-only for logged-in users, such as `/api/me`. The container sends it a GET request with the user's
-`Authorization` and `Cookie` headers. Any 2xx answer allows the report. Everything else refuses it, and
-the content of the answer is ignored. Check that the route answers logged-out users with an error such
-as 401, not with 200 and an empty user.
-
-**Everyone.** Set `ALLOW_ANONYMOUS_REPORTS=true` instead. People can then also report problems on
-pages before login. Nobody can watch replays without your team's login, but a script could send fake
-reports, so the number of reports per minute is limited.
-
-## 2. Write the settings
+## 1. Write the settings
 
 Save this as `safe-replay.env`. Keep it out of git.
 
 ```bash
 ALLOWED_ORIGINS=https://app.example.com
-REPORT_AUTH_URL=http://api:8000/api/me
-
-# Keep replays here, and let your team watch them
 DATA_DIR=/data
-LINK_ONLY=true
 PUBLIC_URL=https://replays.example.com
+
+# The login your team shares to watch replays. At least 16 characters
 VIEWER_USER=admin
 VIEWER_PASSWORD=
 
 # Optional: also create Linear issues
 LINEAR_API_KEY=
 LINEAR_TEAM=ENG
+LINK_ONLY=true
 ```
 
 | Setting | Meaning |
 |---|---|
 | `ALLOWED_ORIGINS` | Addresses of your app, separated by commas. Other websites are refused |
-| `REPORT_AUTH_URL` | The route from step 1, as the container reaches it |
-| `ALLOW_ANONYMOUS_REPORTS` | `true` accepts reports without a login check. Use it instead of `REPORT_AUTH_URL` |
-| `REPORTS_PER_MINUTE` | Limit for reports without a login check, for all visitors together. Default 30 |
+| `REPORTS_PER_MINUTE` | Limit for all visitors together. Default 30 |
+| `REPORT_AUTH_URL` | Optional. See [Only logged-in users](#only-logged-in-users) |
 | `DATA_DIR` | Folder for replays. Use `/data` and mount a volume there |
 | `RETENTION_DAYS` | Replays older than this are deleted. Default 30. `0` keeps them until you delete them |
 | `MAX_STORAGE_MB` | When the replays take up this much, new ones are not saved. Old ones are never deleted to make room. Default 1024. `0` means no limit |
@@ -62,7 +47,7 @@ LINEAR_TEAM=ENG
 
 The container stops at startup and lists every problem if the settings are incomplete.
 
-## 3. Start it
+## 2. Start it
 
 There is no published image yet, so build it from this repository:
 
@@ -92,27 +77,39 @@ Put it behind the proxy that already gives your backend HTTPS. If you use a path
 address, such as `https://app.example.com/safe-replay`, the proxy must remove `/safe-replay` before
 passing requests on.
 
-## 4. Point the button at it
+## 3. Point the button at it
 
 ```ts
-mountReportButton({
-  endpoint: 'https://replays.example.com/report',
-  headers: () => ({ authorization: `Bearer ${getToken()}` }),
-});
+mountReportButton({ endpoint: 'https://replays.example.com/report' });
 ```
 
-- **Login by token:** works on any address, as above.
-- **Login by cookie:** browsers send the cookie only if the container is on the same address as your
-  app, so use a path such as `/safe-replay/report` and leave out `headers`.
-- `VIEWER_AUTH_URL` needs a cookie too, because a link cannot carry a token. If your app uses
-  tokens, choose `VIEWER_PASSWORD`.
-
-## 5. Watch
+## 4. Watch
 
 Open `PUBLIC_URL` to see every saved report, newest first. Click a title to play it. Issues in
 Linear, Slack and GitHub link straight to the same player.
 
 You do not need a tracker: with `DATA_DIR` alone, reports only appear in this list.
+
+## Only logged-in users
+
+By default anyone who can open your app can send a report. To accept reports only from logged-in
+users, set `REPORT_AUTH_URL` to a route you already have that refuses everyone else, such as
+`http://api:8000/api/me`. The container calls it with the user's `Authorization` and `Cookie` headers,
+and accepts the report if the answer is 2xx.
+
+- **Login by token:** pass it to the button.
+
+  ```ts
+  mountReportButton({
+    endpoint: 'https://replays.example.com/report',
+    headers: () => ({ authorization: `Bearer ${getToken()}` }),
+  });
+  ```
+
+- **Login by cookie:** serve the container on the same address as your app, such as
+  `/safe-replay/report`, because browsers send the cookie only there.
+
+`VIEWER_AUTH_URL` does the same for watching, instead of the shared login. It works only with cookies.
 
 ## Without storage
 
@@ -132,7 +129,5 @@ Slack and GitHub get no link.
 
 - The login is shared by the whole team, and wrong guesses are not limited. Use a long random password,
   and change it when someone leaves. There are no separate users yet.
-- With `ALLOW_ANONYMOUS_REPORTS`, someone who sends many fake reports can use up the limit, so real
-  reports are refused until the next minute.
 - Anyone who can open the list can also delete replays.
 - The container needs outgoing access to Linear, Slack or GitHub.
