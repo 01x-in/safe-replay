@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Marigold Example - chart</title>
+  <style>
+    body { font: 15px/1.45 system-ui, sans-serif; margin: 0; color: #1d2733; background: #f4f6f8; }
+    header { background: #17324d; color: #fff; padding: 12px 32px; font-weight: 600; }
+    main { max-width: 1160px; margin: 20px auto; padding: 0 32px; }
+    h1 { font-size: 22px; margin: 0 0 12px; }
+    h2 { font-size: 15px; margin: 0 0 10px; }
+    section { background: #fff; border: 1px solid #dde3e9; border-radius: 8px; padding: 16px 20px; }
+    .patient { display: grid; grid-template-columns: 1.3fr 1fr 1fr 1.6fr; gap: 12px 24px; margin: 0 0 16px; }
+    .patient dt, th { color: #5b6876; font-size: 13px; font-weight: 400; }
+    .patient dd { margin: 0; font-weight: 600; }
+    .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 7px 12px 7px 0; border-bottom: 1px solid #edf0f3; }
+    label { display: block; margin-bottom: 6px; }
+    textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; border: 1px solid #aab5c0; border-radius: 6px; resize: none; }
+    button { font: inherit; padding: 7px 16px; border: 1px solid #aab5c0; border-radius: 6px; background: #fff; color: inherit; cursor: pointer; }
+    .actions { display: flex; gap: 8px; margin-top: 12px; }
+    .actions .selected { background: #e3edf7; border-color: #1f5f99; }
+    #save { margin-left: auto; background: #1f5f99; border-color: #1f5f99; color: #fff; }
+    #failure { margin: 12px 0 0; padding: 10px 12px; border-radius: 6px; background: #fdeceb; color: #9c1c14; }
+    #notes { margin: 8px 0 0; padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <header data-phi-allow>Demo clinic (all data is invented)</header>
+  <main>
+    <h1 data-phi-allow>Patient chart</h1>
+    <section>
+      <dl class="patient">
+        <div><dt data-phi-allow>Name</dt><dd>Marigold Example</dd></div>
+        <div><dt data-phi-allow>Date of birth</dt><dd>03/14/1962</dd></div>
+        <div><dt data-phi-allow>Record number</dt><dd>MRN 00418827</dd></div>
+        <div><dt data-phi-allow>Address</dt><dd>12 Nowhere Lane, Sampleton</dd></div>
+        <div><dt data-phi-allow>Diagnosis</dt><dd class="diagnosis">Imaginary fever</dd></div>
+        <div><dt data-phi-allow>Phone</dt><dd>415-555-0134</dd></div>
+        <div><dt data-phi-allow>Insurance ID</dt><dd>XQZ-555-0182</dd></div>
+        <div><dt data-phi-allow>Emergency contact</dt><dd>Basil Example, 415-555-0177</dd></div>
+      </dl>
+    </section>
+    <div class="columns" style="margin-top: 16px">
+      <section class="medications">
+        <h2 data-phi-allow>Medications</h2>
+        <table>
+          <tr data-phi-allow><th>Name</th><th>Dose</th><th>Started</th></tr>
+          <tr><td>Imaginazole</td><td>20 mg daily</td><td class="started">05/03/2026</td></tr>
+          <tr><td>Placebutol</td><td>5 mg at night</td><td class="started">06/11/2026</td></tr>
+          <tr><td>Fictamine</td><td>As needed</td><td class="started">08/29/2026</td></tr>
+        </table>
+      </section>
+      <section>
+        <label for="note" data-phi-allow>Add a note</label>
+        <textarea id="note" rows="3"></textarea>
+        <div class="actions" data-phi-allow>
+          <button id="routine" class="selected" type="button" aria-pressed="true">Routine</button>
+          <button id="urgent" type="button" aria-pressed="false">Urgent</button>
+          <button id="save" type="button">Save note</button>
+        </div>
+        <p id="failure" role="status" data-phi-allow hidden>Could not save the note. Something went wrong.</p>
+        <ul id="notes"></ul>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/client.js"></script>
+</body>
+</html>

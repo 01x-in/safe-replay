@@ -1,0 +1,217 @@
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { gunzipSync, strFromU8 } from 'fflate';
+import { type Browser, type Page, chromium } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type {} from './browser-entry';
+
+const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
+const ORIGIN = 'https://app.test';
+
+let browser: Browser;
+let page: Page;
+let masked = '';
+let raw = '';
+let script = '';
+
+async function mutate(target: Page): Promise<void> {
+  await target.evaluate(async () => {
+    const wait = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 60));
+    const byId = (id: string): HTMLElement => {
+      const element = document.getElementById(id);
+      if (!element) throw new Error(`missing #${id}`);
+      return element;
+    };
+    const added = document.createElement('section');
+    added.innerHTML =
+      '<b title="ZQDYNATTR">ZQDYNTEXT</b><i data-phi-allow>Dynamic label</i><img src="/ZQDYNIMG.png">';
+    document.body.append(added);
+    byId('plain').textContent = 'ZQCHANGEDTEXT';
+    await wait();
+    const node = byId('plain').firstChild;
+    if (node) node.nodeValue = 'ZQCHARDATA';
+    byId('plain').setAttribute('title', 'ZQATTRMUTATION');
+    byId('plain').setAttribute('data-late', 'ZQLATEDATA');
+    byId('plain').style.setProperty('background-image', 'url("/ZQLATESTYLE.png")');
+    await wait();
+    const sheet = document.styleSheets[0];
+    sheet?.insertRule('.r::before { content: "ZQRULE"; background: url("/ZQRULEURL.png") }');
+    const rule = sheet?.cssRules[1];
+    if (rule instanceof CSSStyleRule) rule.style.setProperty('background', 'url("/ZQDECL.png")');
+    const adopted = new CSSStyleSheet();
+    adopted.replaceSync('.a::before { content: "ZQADOPTED" }');
+    document.adoptedStyleSheets = [adopted];
+    // An allow marker inside a shadow root must not override a mask marker outside it.
+    byId('host').attachShadow({ mode: 'open' }).innerHTML = '<p data-phi-allow>ZQSHADOW</p>';
+    history.pushState({}, '', '/patients/ZQPUSHSTATE?mrn=ZQPUSHQUERY');
+    await wait();
+  });
+  await target.locator('#name').fill('ZQTYPED');
+  await target.locator('#pw').fill('ZQTYPEDPW');
+  await target.locator('#notes').fill('ZQTYPEDNOTES');
+  await target.locator('#hiv').uncheck();
+  await target.waitForTimeout(100);
+}
+
+async function open(): Promise<Page> {
+  const target = await browser.newPage();
+  const html = await readFile(here('./fixture.html'), 'utf8');
+  await target.route('**/*', (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ contentType: 'text/html', body: html })
+      : route.fulfill({ status: 404, body: '' }),
+  );
+  await target.goto(`${ORIGIN}/patients/ZQPATH?mrn=ZQSEARCH#ZQHASH`);
+  return target;
+}
+
+beforeAll(async () => {
+  const bundled = await build({
+    entryPoints: [here('./browser-entry.ts')],
+    bundle: true,
+    format: 'iife',
+    write: false,
+  });
+  script = bundled.outputFiles[0]?.text ?? '';
+  const executablePath = process.env['SAFE_REPLAY_CHROMIUM'];
+  browser = await chromium.launch(executablePath ? { executablePath } : {});
+
+  const control = await open();
+  await control.addScriptTag({ content: script });
+  await control.evaluate(() => window.harness.startRaw());
+  await mutate(control);
+  raw = await control.evaluate(() => window.harness.readRaw());
+  await control.close();
+
+  page = await open();
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => window.harness.startMasked());
+  await mutate(page);
+  const bytes = await page.evaluate(() => window.harness.readMasked());
+  masked = strFromU8(gunzipSync(Uint8Array.from(bytes)));
+}, 60_000);
+
+afterAll(async () => {
+  await browser?.close();
+});
+
+const canaries = (text: string): string[] => [...new Set(text.match(/ZQ[A-Z]+/g) ?? [])].sort();
+
+describe('PHI leak test in a real browser', () => {
+  it('control: plain rrweb leaks the planted values, so the scan works', () => {
+    expect(canaries(raw).length).toBeGreaterThan(25);
+  });
+
+  it('control: every planted value is exercised, except passwords', () => {
+    const planted = [
+      ...canaries(readFileSync(here('./fixture.html'), 'utf8')),
+      ...canaries(mutate.toString()),
+    ];
+    const seen = new Set(canaries(raw));
+    // Plain rrweb always masks password fields, so the control cannot show these two.
+    const unseen = [...new Set(planted)].filter((value) => !seen.has(value)).sort();
+    expect(unseen).toEqual(['ZQPASSWORD', 'ZQTYPEDPW']);
+  });
+
+  it('contains none of the planted values', () => {
+    expect(canaries(masked)).toEqual([]);
+  });
+
+  it('redacts identifiers inside allowed text', () => {
+    expect(masked).not.toContain('123-45-6789');
+    expect(masked).not.toContain('zq.allowed@example.org');
+    expect(masked).toContain('Contact [redacted] [redacted]');
+  });
+
+  it('keeps allowed labels, from markup and from route rules', () => {
+    expect(masked).toContain('Patient chart');
+    expect(masked).toContain('Dynamic label');
+    expect(masked).toContain('Medications');
+  });
+
+  it('reports the route pattern instead of the real URL', () => {
+    expect(masked).toContain(`${ORIGIN}/patients/*`);
+  });
+
+  it('keeps typed text as mask characters in later snapshots, except passwords', () => {
+    const events: { type: number }[] = JSON.parse(masked);
+    const snapshot = JSON.stringify(events.filter((event) => event.type === 2).at(-1));
+    const valueOf = (id: string): string | undefined => {
+      const attributes = snapshot.match(new RegExp(`\\{[^{}]*"id":"${id}"[^{}]*\\}`))?.[0];
+      const parsed: { value?: string } = JSON.parse(attributes ?? 'null');
+      return parsed.value;
+    };
+    expect(valueOf('name')).toBe('*'.repeat('ZQTYPED'.length));
+    expect(valueOf('notes')).toBe('*'.repeat('ZQTYPEDNOTES'.length));
+    expect(valueOf('pw')).toBeUndefined();
+    expect(valueOf('hiv')).toBeUndefined();
+  });
+
+  it('does not reveal checkbox state', () => {
+    expect(masked).not.toMatch(/"(checked|selected|isChecked)":true/);
+  });
+
+  it('keeps about 30 seconds on a page that stays open for minutes', async () => {
+    const target = await browser.newPage();
+    await target.clock.install({ time: 1_700_000_000_000 });
+    await target.route('**/*', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<p id="tick">0</p>' }),
+    );
+    await target.goto(ORIGIN);
+    await target.addScriptTag({ content: script });
+    await target.evaluate(() => window.harness.startMasked());
+    for (let second = 0; second < 180; second += 5) {
+      await target.clock.runFor(5_000);
+      await target.evaluate((n) => {
+        const tick = document.getElementById('tick');
+        if (tick) tick.textContent = String(n);
+      }, second);
+    }
+    const now = await target.evaluate(() => Date.now());
+    const bytes = await target.evaluate(() => window.harness.readMasked());
+    const events: { type: number; timestamp: number }[] = JSON.parse(
+      strFromU8(gunzipSync(Uint8Array.from(bytes))),
+    );
+    expect(events.slice(0, 2).map((event) => event.type)).toEqual([4, 2]);
+    const age = now - (events[0]?.timestamp ?? 0);
+    expect(age).toBeGreaterThanOrEqual(30_000);
+    expect(age).toBeLessThanOrEqual(55_000);
+    await target.close();
+  });
+
+  it.each([
+    ['keeps allowed labels', '', true],
+    ['ignores an allow marker on the outer page', 'data-phi-allow', true],
+    ['obeys a mask marker on the outer page', 'data-phi-mask', false],
+  ])('inside a frame: %s', async (_name, marker, labelKept) => {
+    const target = await browser.newPage();
+    await target.route('**/*', (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: route.request().url().endsWith('/app')
+          ? '<p data-phi-allow>Frame label</p><p>ZQFRAMED</p>'
+          : `<div ${marker}><iframe src="/app"></iframe></div>`,
+      }),
+    );
+    await target.goto(ORIGIN);
+    const frame = target.frame({ url: /\/app$/ });
+    if (!frame) throw new Error('The frame did not load');
+    await frame.addScriptTag({ content: script });
+    await frame.evaluate(() => window.harness.startMasked());
+    const bytes = await frame.evaluate(() => window.harness.readMasked());
+    const text = strFromU8(gunzipSync(Uint8Array.from(bytes)));
+    expect(text.includes('Frame label')).toBe(labelKept);
+    expect(canaries(text)).toEqual([]);
+    await target.close();
+  });
+
+  it('still plays back', async () => {
+    const text = await page.evaluate((json) => window.harness.replay(json), masked);
+    expect(text).toContain('Patient chart');
+    expect(text).toContain('Dynamic label');
+    expect(text).toContain('*');
+    expect(canaries(text)).toEqual([]);
+  });
+});
