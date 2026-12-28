@@ -98,6 +98,30 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.12)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2))
 
+  packages/standalone:
+    devDependencies:
+      '@safe-replay/server':
+        specifier: workspace:*
+        version: link:../server
+      '@safe-replay/viewer':
+        specifier: workspace:*
+        version: link:../viewer
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      tsup:
+        specifier: ^9.0.0
+        version: 9.0.0(postcss@8.5.35)(typescript@7.1.2)
+      typescript:
+        specifier: ^7.1.2
+        version: 7.1.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.12)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2))
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/viewer:
     dependencies:
       '@safe-replay/core':

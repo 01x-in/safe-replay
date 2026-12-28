@@ -3,11 +3,15 @@
 Bug reports with the last 30 seconds of the page attached, and the content masked **in the browser**
 before anything is sent. You install it and connect it to your own tools. There is no hosted service.
 
+**We run no servers and never receive your replays.** They go from your user's browser to your own
+backend, then to your own Linear, Slack or GitHub.
+
 | Package | Purpose |
 |---|---|
 | `@safe-replay/widget` | "Report issue" button and form for your frontend. Start here |
 | `@safe-replay/server` | Handler for your backend; holds your tokens and forwards reports |
 | `@safe-replay/viewer` | Turns a replay into one HTML file that plays by itself |
+| [`standalone`](packages/standalone/README.md) | The backend as a container, for teams that do not use JavaScript |
 | `@safe-replay/core` | Recording and masking, if you want to build your own form |
 
 Try it with `pnpm install && pnpm demo` (Node 22.18 or later), then open http://127.0.0.1:4173.
@@ -47,6 +51,9 @@ export const POST = createReportHandler({
   destinations: [webhook({ url: process.env.REPORT_WEBHOOK_URL })],
 });
 ```
+
+Backend not in JavaScript? Run the same handler as a [small container](packages/standalone/README.md)
+next to your FastAPI, Django, Rails or other backend.
 
 `replay.html` works offline, straight from the ticket. Many tools do not preview HTML, so people
 download it and open it in a browser. It adds about 300 KB to each report.
