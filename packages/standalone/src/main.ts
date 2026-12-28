@@ -11,7 +11,7 @@ function log(message: string, error?: unknown): void {
 
 async function start(settings: Settings): Promise<void> {
   const { files } = settings;
-  const store = files ? await folderStore(files.folder, settings.maxStorageBytes) : undefined;
+  const store = files ? await folderStore(files.folder, settings.maxStorageBytes, log) : undefined;
   if (store && files && files.keepDays > 0) {
     const clean = (): void => {
       store.removeOlderThan(Date.now() - files.keepDays * DAY_MS).then(

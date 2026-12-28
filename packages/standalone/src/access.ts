@@ -48,23 +48,28 @@ export function askPassword(password: string, user?: string) {
   };
 }
 
-/** Counts everyone together: behind a proxy, one visitor cannot be told from another. */
-export function limitPerMinute(limit: number): { isReached(): boolean; count(): void } {
-  let started = 0;
-  let count = 0;
-  const refresh = (): void => {
-    if (Date.now() - started < 60_000) return;
-    started = Date.now();
-    count = 0;
+/**
+ * Counts everyone together: behind a proxy, one visitor cannot be told from another. `take` returns
+ * a function that gives the place back, or null when all are taken.
+ */
+export function limitPerMinute(limit: number): {
+  isReached(): boolean;
+  take(): (() => void) | null;
+} {
+  let current = { started: 0, count: 0 };
+  const isReached = (): boolean => {
+    if (Date.now() - current.started >= 60_000) current = { started: Date.now(), count: 0 };
+    return current.count >= limit;
   };
   return {
-    isReached() {
-      refresh();
-      return count >= limit;
-    },
-    count() {
-      refresh();
-      count += 1;
+    isReached,
+    take() {
+      if (isReached()) return null;
+      const minute = current;
+      minute.count += 1;
+      return () => {
+        minute.count -= 1;
+      };
     },
   };
 }

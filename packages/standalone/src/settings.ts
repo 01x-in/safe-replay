@@ -75,6 +75,12 @@ function isSecure(value: string): boolean {
   return protocol === 'https:' || LOCAL.test(hostname);
 }
 
+/** Special characters are encoded, because links and redirects do not accept them as typed. */
+function readPublicUrl(value: string): string {
+  const { origin, pathname } = new URL(value);
+  return (origin + pathname).replace(/\/+$/, '');
+}
+
 function readOrigin(value: string): string | null {
   if (!URL.canParse(value)) return null;
   const { origin, protocol, hostname, pathname, search } = new URL(value);
@@ -182,9 +188,7 @@ export function readSettings(source: Record<string, string | undefined>): Settin
           },
         }
       : {}),
-    ...(env.PUBLIC_URL
-      ? { viewer: { publicUrl: env.PUBLIC_URL.replace(/\/+$/, ''), access } }
-      : {}),
+    ...(env.PUBLIC_URL ? { viewer: { publicUrl: readPublicUrl(env.PUBLIC_URL), access } } : {}),
     ...(env.DATA_DIR
       ? { files: { folder: env.DATA_DIR, keepDays: Number(env.RETENTION_DAYS ?? 30) } }
       : {}),

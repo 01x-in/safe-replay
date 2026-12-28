@@ -12,6 +12,7 @@ import { type Log, type Send, askBackend, askPassword, limitPerMinute } from './
 import { adminPage, withBackLink } from './admin';
 import type { Store } from './files';
 import type { Settings } from './settings';
+import { uploadReader } from './uploads';
 
 function problem(status: number, title: string, detail: string): Response {
   return new Response(JSON.stringify({ type: 'about:blank', title, status, detail }), {
@@ -21,8 +22,14 @@ function problem(status: number, title: string, detail: string): Response {
 }
 
 const SERVICE_TIMEOUT_MS = 30_000;
-/** Each upload is kept in memory until it is saved, so only so many may run at once. */
-const MAX_UPLOADS = 10;
+const MAX_REPLAY_BYTES = 10 * 1024 * 1024;
+/** The replay, and room for the text of the report. */
+const MAX_UPLOAD_BYTES = MAX_REPLAY_BYTES + 64 * 1024;
+const MAX_ARRIVING_BYTES = 10 * MAX_UPLOAD_BYTES;
+/** Complete reports stay in memory until they are delivered, so only so many may run at once. */
+const MAX_IN_PROGRESS = 10;
+/** A broken request this small costs almost nothing, so it does not count towards the limit. */
+const FREE_BYTES = 4 * 1024;
 
 function retryLater(status: number, title: string, seconds: number): Response {
   const response = problem(status, title, 'Try again in a moment.');
@@ -61,11 +68,14 @@ export function createApp(
 
   const { reports } = settings;
   const limit = 'perMinute' in reports ? limitPerMinute(reports.perMinute) : null;
-  let uploads = 0;
+  const mayReport =
+    'authUrl' in reports ? askBackend('REPORT_AUTH_URL', reports.authUrl, send, log) : () => true;
+  const receiveUpload = uploadReader(MAX_UPLOAD_BYTES, MAX_ARRIVING_BYTES);
+  let inProgress = 0;
   const report = createReportHandler({
     destinations: [first, ...others],
-    authorize:
-      'authUrl' in reports ? askBackend('REPORT_AUTH_URL', reports.authUrl, send, log) : () => true,
+    authorize: () => true, // Already checked in `accept`, before the upload is received.
+    maxReplayBytes: MAX_REPLAY_BYTES,
     renderReplay: replayToHtml,
     ...(store && viewer
       ? {
@@ -83,16 +93,31 @@ export function createApp(
     : () => false;
   async function accept(request: Request): Promise<Response> {
     if (request.method !== 'POST') return report(request);
+    if (!(await mayReport(request))) {
+      return problem(401, 'Unauthorized', 'You are not allowed to send reports.');
+    }
     if (limit?.isReached()) return retryLater(429, 'Too many reports', 60);
-    if (uploads >= MAX_UPLOADS) return retryLater(503, 'Too busy', 10);
-    uploads += 1;
+
+    // Only complete uploads take one of the places below, so slow ones cannot block the others.
+    const body = await receiveUpload(request);
+    if (body === 'large') {
+      return problem(413, 'Replay too large', `The limit is ${MAX_REPLAY_BYTES} bytes.`);
+    }
+    if (body === 'dropped') return retryLater(503, 'Too busy', 10);
+    if (body === 'broken') return problem(400, 'Invalid report', 'The upload was not complete.');
+
+    if (inProgress >= MAX_IN_PROGRESS) return retryLater(503, 'Too busy', 10);
+    const giveBack = limit ? limit.take() : () => undefined;
+    if (!giveBack) return retryLater(429, 'Too many reports', 60);
+    inProgress += 1;
     try {
-      const response = await report(request);
-      // Only accepted reports count, so broken requests cannot use up the limit.
-      if (response.ok) limit?.count();
+      const { url, method, headers } = request;
+      const response = await report(new Request(url, { method, headers, body }));
+      // Larger refused reports count too, because unpacking them can take a lot of work.
+      if (response.status === 400 && body.size <= FREE_BYTES) giveBack();
       return response;
     } finally {
-      uploads -= 1;
+      inProgress -= 1;
     }
   }
 

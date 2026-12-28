@@ -13,6 +13,7 @@ import {
 import { join } from 'node:path';
 import type { Report } from '@safe-replay/server';
 import * as z from 'zod/mini';
+import type { Log } from './access';
 
 const ID = /^[0-9a-f]{32}$/;
 const DRAFT = /^\.new-[0-9a-f]{32}$/;
@@ -53,7 +54,11 @@ async function inBatches<T, R>(items: T[], work: (item: T) => Promise<R>): Promi
 }
 
 /** One folder per replay, readable only by this server's user. Only one server may use it. */
-export async function folderStore(folder: string, maxBytes = Infinity): Promise<Store> {
+export async function folderStore(
+  folder: string,
+  maxBytes = Infinity,
+  log: Log = () => undefined,
+): Promise<Store> {
   try {
     await mkdir(folder, { recursive: true, mode: 0o700 });
     await access(folder, constants.W_OK);
@@ -72,14 +77,22 @@ export async function folderStore(folder: string, maxBytes = Infinity): Promise<
     try {
       text = await readFile(join(folder, id, 'report.json'), 'utf8');
     } catch (error) {
-      if (isMissing(error)) return null; // Deleted a moment ago.
-      throw error;
+      // Missing means deleted a moment ago. One bad entry must not hide the others.
+      if (!isMissing(error)) log(`Replay ${id} cannot be read`, error);
+      return null;
     }
     try {
       return { id, ...EntrySchema.parse(JSON.parse(text)) };
     } catch {
-      return null; // Damaged. One bad entry must not hide the others.
+      log(`Replay ${id} has a damaged report.json`);
+      return null;
     }
+  }
+
+  /** Falls back to the age of the folder, so an unreadable replay is not kept forever. */
+  async function isOlderThan(id: string, time: number): Promise<boolean> {
+    const saved = await read(id);
+    return (saved?.savedAt ?? (await stat(join(folder, id))).mtimeMs) < time;
   }
 
   async function sizeOf(path: string): Promise<number> {
@@ -159,9 +172,18 @@ export async function folderStore(folder: string, maxBytes = Infinity): Promise<
       usedBytes = undefined;
     },
     async removeOlderThan(time) {
-      const old = (await store.list()).filter(({ savedAt }) => savedAt < time);
-      for (const { id } of old) await store.remove(id);
-      return old.length;
+      let removed = 0;
+      for (const id of await savedIds()) {
+        try {
+          if (!(await isOlderThan(id, time))) continue;
+          await store.remove(id);
+          removed += 1;
+        } catch (error) {
+          // The others must still be deleted on time.
+          if (!isMissing(error)) log(`Replay ${id} could not be deleted`, error);
+        }
+      }
+      return removed;
     },
   };
   return store;

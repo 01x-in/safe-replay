@@ -130,7 +130,8 @@ tracker, with the replay as a file to download. There is no list and no **Watch 
 - Replays are masked but not encrypted on disk. Use an encrypted volume if your rules need it.
 - The player loads nothing from the web, so a fake replay cannot act for the person watching. Images,
   fonts and stylesheets that your app loads from another address are therefore missing there.
-- Run one container per folder.
+- Run one container per folder. If you restore a backup into it, restart the container, so that the
+  storage limit counts the restored replays.
 - The login is shared by the whole team, and wrong guesses are not limited. Use a long random password,
   and change it when someone leaves. There are no separate users yet.
 - Anyone who can open the list can also delete replays.

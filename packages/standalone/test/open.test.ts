@@ -24,10 +24,10 @@ const details = {
   userAgent: 'Test',
 };
 
-function send(from = origin): Request {
+function send(from = origin, replay = gzipSync('[]')): Request {
   const body = new FormData();
   body.set('report', JSON.stringify(details));
-  body.set('replay', new Blob([gzipSync('[]')]), 'replay.json.gz');
+  body.set('replay', new Blob([replay]), 'replay.json.gz');
   return new Request('http://server/report', { method: 'POST', body, headers: { origin: from } });
 }
 
@@ -98,24 +98,81 @@ describe('reports without a login check', () => {
   });
 });
 
-it('handles only so many uploads at once, then accepts again', async () => {
-  let release: () => void = () => undefined;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
+describe('many reports at once', () => {
+  /** A store that waits with saving until `release` is called. */
+  function heldStore(): { slow: Store; saving: () => number; release: () => void } {
+    let release: () => void = () => undefined;
+    let saving = 0;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow: Store = {
+      ...store,
+      async save(...args) {
+        saving += 1;
+        await held;
+        return store.save(...args);
+      },
+    };
+    return { slow, saving: () => saving, release: () => release() };
+  }
+
+  it('handles only so many, then accepts again', async () => {
+    const { slow, saving, release } = heldStore();
+    const handle = app(env, slow);
+    const first = Array.from({ length: 10 }, () => handle(send()));
+    await expect.poll(saving).toBe(10);
+    expect((await handle(send())).status).toBe(503);
+    release();
+    for (const response of await Promise.all(first)) expect(response.status).toBe(201);
+    expect((await handle(send())).status).toBe(201);
   });
-  const slow: Store = {
-    ...store,
-    async save(...args) {
-      await held;
-      return store.save(...args);
-    },
-  };
-  const handle = app(env, slow);
-  const first = Array.from({ length: 10 }, () => handle(send()));
-  expect((await handle(send())).status).toBe(503);
-  release();
-  for (const response of await Promise.all(first)) expect(response.status).toBe(201);
-  expect((await handle(send())).status).toBe(201);
+
+  it('is not blocked by uploads that never finish', async () => {
+    const handle = app(env);
+    for (let i = 0; i < 50; i++) {
+      const init: RequestInit & { duplex: 'half' } = {
+        method: 'POST',
+        headers: { origin },
+        body: new ReadableStream(),
+        duplex: 'half',
+      };
+      void handle(new Request('http://server/report', init));
+    }
+    expect((await handle(send())).status).toBe(201);
+  });
+
+  it('is not blocked by requests that wait for a slow login check', async () => {
+    let asked = 0;
+    const settings = readSettings({ ...env, REPORT_AUTH_URL: 'http://api.test/me' });
+    const handle = createApp(settings, {
+      fetch: () => {
+        asked += 1;
+        return asked <= 50
+          ? new Promise<Response>(() => undefined)
+          : Promise.resolve(new Response(null, { status: 204 }));
+      },
+      log: () => undefined,
+      store,
+    });
+    for (let i = 0; i < 50; i++) void handle(send());
+    expect((await handle(send())).status).toBe(201);
+  });
+
+  it('never goes over the limit per minute', async () => {
+    const handle = app({ ...env, REPORTS_PER_MINUTE: '3' });
+    const answers = await Promise.all(Array.from({ length: 9 }, () => handle(send())));
+    expect(answers.filter(({ status }) => status === 201)).toHaveLength(3);
+    expect(answers.filter(({ status }) => status === 429)).toHaveLength(6);
+    expect(await store.list()).toHaveLength(3);
+  });
+
+  it('counts refused reports that were costly to unpack', async () => {
+    const handle = app({ ...env, REPORTS_PER_MINUTE: '1' });
+    const huge = gzipSync(Buffer.alloc(101 * 1024 * 1024));
+    expect((await handle(send(origin, huge))).status).toBe(413);
+    expect((await handle(send())).status).toBe(429);
+  });
 });
 
 describe('storage limit', () => {
@@ -186,6 +243,14 @@ describe('settings', () => {
   ];
   it.each(wrong)('explains what is wrong %#', (settings, message) => {
     expect(() => readSettings(settings)).toThrow(message);
+  });
+
+  it('writes PUBLIC_URL in the form that links and redirects need', async () => {
+    const settings = { ...env, PUBLIC_URL: 'https://bücher.test/回放/' };
+    expect(readSettings(settings).viewer?.publicUrl).toBe(
+      'https://xn--bcher-kva.test/%E5%9B%9E%E6%94%BE',
+    );
+    expect((await app(settings)(new Request('http://server/'))).status).toBe(302);
   });
 
   it('has safe defaults', () => {

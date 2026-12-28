@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -73,11 +73,32 @@ describe('folderStore', () => {
     expect((await readdir(folder)).sort()).toEqual(['.new-notes', id]);
   });
 
-  it('reports a storage problem instead of hiding replays', async () => {
-    const id = await store.save(report, page(), 1);
-    await chmod(join(folder, id, 'report.json'), 0);
-    await expect(store.list()).rejects.toThrow('EACCES');
-    await chmod(join(folder, id, 'report.json'), 0o600);
+  describe('with a replay that cannot be read', () => {
+    const broken = 'd'.repeat(32);
+    let lines: unknown[][];
+    beforeEach(async () => {
+      lines = [];
+      store = await folderStore(folder, Infinity, (...line) => lines.push(line));
+      // A folder in place of the file cannot be read by anyone, not even by root.
+      await mkdir(join(folder, broken, 'report.json'), { recursive: true });
+    });
+
+    it('lists the others and logs the problem', async () => {
+      const id = await store.save(report, page(), 1);
+      expect((await store.list()).map((saved) => saved.id)).toEqual([id]);
+      expect(String(lines[0]?.[0])).toContain(broken);
+    });
+
+    it('still deletes old replays, and the unreadable one by the age of its folder', async () => {
+      await store.save(report, page(), 1);
+      const fresh = await store.save(report, page(), Date.now() + 60_000);
+      const now = Date.now();
+      expect(await store.removeOlderThan(now - 60_000)).toBe(1);
+      expect((await readdir(folder)).sort()).toEqual([broken, fresh].sort());
+      await utimes(join(folder, broken), 1, 1);
+      expect(await store.removeOlderThan(now - 60_000)).toBe(1);
+      expect(await readdir(folder)).toEqual([fresh]);
+    });
   });
 
   it('removes only what is older than the limit', async () => {

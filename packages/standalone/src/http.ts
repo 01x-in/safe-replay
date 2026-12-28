@@ -50,6 +50,7 @@ function readHeaders(incoming: IncomingMessage): Headers {
 }
 
 async function reply(response: Response, outgoing: ServerResponse): Promise<void> {
+  if (outgoing.destroyed) return; // The client left, so nobody is waiting for the answer.
   outgoing.writeHead(response.status, Object.fromEntries(response.headers));
   if (!response.body) {
     outgoing.end();
