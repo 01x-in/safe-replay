@@ -111,7 +111,7 @@ describe('addresses in stylesheets', () => {
   });
 
   it('keeps strings that are not text on the page', () => {
-    const css = `.a[href="/home"]{font-family:"Open Sans";grid-template-areas:"a b"}
+    const css = `.a[class="w-1/2"]{font-family:"Open Sans";grid-template-areas:"a b"}
       @font-face{src:url("https://cdn.test/a.woff2") format("woff2")}.b{content:"\\f101"}`;
     expect(sanitizeCss(css)).toBe(css);
   });
@@ -130,9 +130,30 @@ describe('addresses in stylesheets', () => {
   });
 
   it('keeps attribute selectors, however they are spaced', () => {
-    const css = '[class *= "bg-red-500/50"]{color:red}[href=\n"/home"]{color:red}';
+    const css = '[class *= "bg-red-500/50"]{color:red}[type=\n"a/b"][role=tab]{color:red}';
     expect(sanitizeCss(css)).toBe(css);
     expect(sanitizeCss('[class=/* c */"a/b"]{color:red}')).toBe('[class="a/b"]{color:red}');
+  });
+
+  it.each([
+    ['an address', '[href = "/patients/ZQT?token=ZQT"]'],
+    ['an address without spaces', 'a[href^="/patients/ZQT"]'],
+    ['a name', '[data-patient="ZQT"]'],
+    ['a name without quotes', '[ data-patient /* ZQT */ ~= ZQT i]'],
+    ['a label', "[aria-label*='ZQT' i]"],
+    ['a namespace', '[svg|href="ZQT"]'],
+    ['an escaped name', '[hre\\66="ZQT"]'],
+    ['an identifier in a class', '[class="mrn-123-45-6789"]'],
+  ])('removes %s from an attribute selector', (_name, selector) => {
+    const clean = sanitizeCss(`${selector}{color:red}`);
+    expect(clean).not.toMatch(/ZQT|6789/);
+    expect(clean).toContain('{color:red}');
+  });
+
+  it('keeps font names in rules for classes with escapes', () => {
+    const css = `.sm\\:heading:hover{font-family:"Open Sans"}
+      .a>.\\32xl\\:p:hover,.content:hover,#content:hover{font-family:"Open Sans"}`;
+    expect(sanitizeCss(css)).toBe(css);
   });
 
   it('continues after a broken string', () => {

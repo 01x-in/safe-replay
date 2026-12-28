@@ -55,6 +55,8 @@ class PageModel {
   private readonly tags = new Map<number, string>();
   private readonly values = new Map<number, string>();
   private readonly texts = new Map<number, string>();
+  /** Lists where several options can be chosen. */
+  private readonly multiple = new Set<number>();
   /** The chosen option of each `<select>`. */
   private readonly choices = new Map<number, number>();
   /** Null without a snapshot, because then nothing is known about the page. */
@@ -124,11 +126,18 @@ class PageModel {
     else this.choices.set(id, option);
   }
 
+  private noteMultiple(id: number, multiple: unknown): void {
+    if (multiple === undefined) return;
+    if (multiple === null || multiple === false) this.multiple.delete(id);
+    else this.multiple.add(id);
+  }
+
   /** The app can also choose an option, by marking it as selected. */
   private noteSelected(option: number, selected: unknown): void {
     if (selected === undefined || selected === null || selected === false) return;
     const list = this.ancestors(option).find((node) => this.tags.get(node) === 'select');
-    if (list !== undefined) this.choices.set(list, option);
+    // With several choices, a new one does not replace the choice of the user.
+    if (list !== undefined && !this.multiple.has(list)) this.choices.set(list, option);
   }
 
   private mutate(data: mutationData): void {
@@ -145,6 +154,7 @@ class PageModel {
     for (const { id, attributes } of data.attributes) {
       if (typeof attributes.value === 'string') this.values.set(id, attributes.value);
       else if (attributes.value === null) this.values.delete(id);
+      this.noteMultiple(id, attributes.multiple);
       this.noteSelected(id, attributes.selected);
     }
     for (const { id, value } of data.texts) this.texts.set(id, value ?? '');
@@ -177,7 +187,10 @@ class PageModel {
 
   private read(node: serializedNodeWithId): void {
     if (node.type === NodeType.Text) this.texts.set(node.id, node.textContent);
-    if (node.type === NodeType.Element) this.tags.set(node.id, node.tagName);
+    if (node.type === NodeType.Element) {
+      this.tags.set(node.id, node.tagName);
+      this.noteMultiple(node.id, node.attributes.multiple ?? null);
+    }
     if ('childNodes' in node) {
       for (const child of node.childNodes) {
         this.attach(child.id, node.id);

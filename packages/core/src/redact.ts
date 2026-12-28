@@ -1,3 +1,5 @@
+import { STRUCTURAL } from './attributes';
+
 const REDACTED = '[redacted]';
 
 const MONTH =
@@ -110,23 +112,25 @@ const LETTER = `(?:[\\w-]|[^\\x00-\\x7f]|${ESCAPE}|(?<=\\\\[0-9a-f]{1,6})[ \\t\\
 // Names with escapes or letters outside ASCII are rare, so they all count as text.
 const TEXT_NAME = `(?:content|--${LETTER}+|[\\w-]*(?:[^\\x00-\\x7f]|${ESCAPE})${LETTER}*)`;
 
+const GAP = `(?:[ \\t\\n]|${COMMENT})*`;
+
 /** Everything in a stylesheet that can hold text or addresses, or decides how to read them. */
 const CSS_TOKEN = new RegExp(
   [
     `(?<comment>${COMMENT})`,
     `(?<rule>@import\\s*)(?<imported>${STRING})`,
     `${URL_START}(?<url>${URL_REST})${URL_END}`,
+    `(?<selector>\\[${GAP}(?<attribute>(?:${LETTER}|[|*])+)${GAP}[~|^$*]?=${GAP})(?<value>${STRING}|${LETTER}+)`,
     `(?<string>${STRING})`,
     // Browsers skip the rest of the declaration after an open string, so this does too.
     `(?<broken>(?:${OPEN_STRING})(?:${COMMENT}|${URL_START}${URL_REST}${URL_END}|${STRING}|${OPEN_STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
-    `(?<text>(?<![\\w-]|[^\\x00-\\x7f]|\\\\[\\s\\S]|\\\\[0-9a-f]{1,6}[ \\t\\n])${TEXT_NAME}(?:[ \\t\\n]|${COMMENT})*:)`,
+    `(?<text>(?<![\\w.#-]|[^\\x00-\\x7f]|\\\\[\\s\\S]|\\\\[0-9a-f]{1,6}[ \\t\\n])${TEXT_NAME}${GAP}:)`,
     ESCAPE,
     '(?<end>[;}])',
   ].join('|'),
   'gi',
 );
 const COMMENTS = new RegExp(COMMENT, 'g');
-const AFTER_EQUALS = /=(?:\s|\/\*[^*]*\*\/)*$/;
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
@@ -154,12 +158,17 @@ function cleanCss(css: string, isValue: boolean): string {
     }
     if (groups.url !== undefined) return cleanCssUrl(groups.url);
     if (groups.broken !== undefined) return '""';
+    if (groups.selector !== undefined) {
+      const { selector, attribute = '', value = '' } = groups;
+      // Other attributes are not recorded, so their selectors cannot match in the replay anyway.
+      const name = attribute.replace(/[|*]+$/, '').toLowerCase();
+      const isKept = !isText && STRUCTURAL.has(name) && redactPatterns(value) === value;
+      return selector.replace(COMMENTS, '') + (isKept ? value : '""');
+    }
     if (groups.string !== undefined) {
       if (isText) return ICON_ESCAPE.test(token) ? token : `"${'*'.repeat(token.length - 2)}"`;
       // An address can also be a plain string, as in `image-set("a.png" 1x)`.
-      const start = Number(rest.at(-3));
-      const isSelector = AFTER_EQUALS.test(input.slice(Math.max(0, start - 100), start));
-      return !isSelector && /[/?]/.test(token) ? '""' : token;
+      return /[/?]/.test(token) ? '""' : token;
     }
     if (groups.text !== undefined) {
       isText = true;

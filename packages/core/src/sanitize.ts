@@ -9,6 +9,7 @@ import {
   type serializedNodeWithId,
   type textMutation,
 } from '@rrweb/types';
+import { STRUCTURAL } from './attributes';
 import { isSensitiveInput, isTextField, isTextVisible } from './fields';
 import type { Policy } from './policy';
 import { cleanUrl, maskText, redactPatterns, sanitizeCss, sanitizeCssValue } from './redact';
@@ -26,15 +27,6 @@ export interface NodeIds {
 
 type AttributeValue = string | number | true | null;
 
-// Attributes that shape the page but do not carry content. All others are dropped.
-const STRUCTURAL = new Set(
-  (
-    'class id type role dir lang width height colspan rowspan rel media rows cols size disabled ' +
-    'readonly open hidden multiple tabindex aria-hidden aria-expanded aria-disabled ' +
-    'viewbox d fill stroke stroke-width stroke-linecap stroke-linejoin fill-rule clip-rule ' +
-    'cx cy r rx ry x y x1 y1 x2 y2 points transform preserveaspectratio xmlns'
-  ).split(' '),
-);
 const RRWEB_LAYOUT = /^rr_(?:width|height|scroll|media)/;
 // Attributes people can read, or that reveal an answer. Kept only on allowed elements.
 const CONTENT = new Set(['title', 'alt', 'placeholder', 'aria-label', 'label', 'value']);

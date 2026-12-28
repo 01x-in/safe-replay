@@ -309,6 +309,17 @@ describe('dropOldInteractions', () => {
       expect(inputs(keep(select, choose('b')))).toEqual(['b']);
     });
 
+    it('keeps the choice of the user in a list that allows several', () => {
+      const kept = keep(
+        setAttribute(2, { multiple: '' }),
+        choose('b'),
+        setAttribute(4, { selected: true }),
+      );
+      expect(inputs(kept)).toEqual(['b']);
+      expect(kept.map((event) => event.timestamp)).toEqual([0, 1, 2, 3, 4, 60]);
+      expect(JSON.stringify(kept.at(-2))).toContain('"selected":true');
+    });
+
     it('updates the value of the list itself when nothing was chosen', () => {
       const kept = JSON.stringify(keep(setAttribute(4, { value: 'renamed' })));
       expect(kept).not.toContain('"a"');
