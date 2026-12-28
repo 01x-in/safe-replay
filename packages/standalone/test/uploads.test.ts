@@ -19,46 +19,69 @@ const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve,
 
 describe('uploadReader', () => {
   it('returns the whole upload, and stops at the limit', async () => {
-    const read = uploadReader(100, 1_000);
-    const body = await read(whole(100));
-    expect(body instanceof Blob && body.size).toBe(100);
-    expect(await read(whole(101))).toBe('large');
-    expect(await read(open(101).request)).toBe('large');
+    const read = uploadReader(100_000, 1_000_000);
+    const body = await read(whole(100_000));
+    expect(body instanceof Blob && body.size).toBe(100_000);
+    expect(await read(whole(101_000))).toBe('large');
+    expect(await read(open(101_000).request)).toBe('large');
     const declared = new Request('http://server/', {
       method: 'POST',
-      headers: { 'content-length': '101' },
+      headers: { 'content-length': '101000' },
     });
     expect(await read(declared)).toBe('large');
   });
 
   it('is not blocked by any number of uploads that send nothing', async () => {
-    const read = uploadReader(100, 200);
+    const read = uploadReader(100_000, 250_000);
     for (let i = 0; i < 500; i++) void read(open(0).request);
-    expect(await read(whole(100))).toBeInstanceOf(Blob);
+    expect(await read(whole(100_000))).toBeInstanceOf(Blob);
   });
 
   it('drops the oldest unfinished upload when memory runs out, not the new one', async () => {
-    const read = uploadReader(100, 200);
-    const oldest = read(open(90).request);
-    const newer = open(90);
+    const read = uploadReader(100_000, 250_000);
+    const oldest = read(open(90_000).request);
+    const newer = open(90_000);
     const second = read(newer.request);
     await settle();
-    expect(await read(whole(90))).toBeInstanceOf(Blob);
+    expect(await read(whole(90_000))).toBeInstanceOf(Blob);
     expect(await oldest).toBe('dropped');
     newer.finish();
     expect(await second).toBeInstanceOf(Blob);
   });
 
+  it('counts what tiny pieces and open connections really cost', async () => {
+    const read = uploadReader(100_000, 250_000);
+    let sent = 0;
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += 1;
+          if (sent > 50_000) controller.close();
+          else controller.enqueue(new Uint8Array(1));
+        },
+      }),
+      duplex: 'half',
+    };
+    // 50 KB is below the limit for one upload, but 50,000 separate pieces take several megabytes.
+    expect(await read(new Request('http://server/', init))).toBe('dropped');
+    expect(sent).toBeLessThan(5_000);
+
+    const first = read(open(0).request);
+    for (let i = 0; i < 50; i++) void read(open(0).request);
+    expect(await first).toBe('dropped');
+  });
+
   it('frees the memory of finished, refused and broken uploads', async () => {
-    const read = uploadReader(100, 200);
-    const waiting = open(90);
+    const read = uploadReader(100_000, 250_000);
+    const waiting = open(90_000);
     const first = read(waiting.request);
     await settle();
     for (let i = 0; i < 10; i++) {
-      expect(await read(whole(100))).toBeInstanceOf(Blob);
-      expect(await read(open(101).request)).toBe('large');
+      expect(await read(whole(100_000))).toBeInstanceOf(Blob);
+      expect(await read(open(101_000).request)).toBe('large');
       const body = new ReadableStream<Uint8Array>({
-        start: (controller) => controller.enqueue(new Uint8Array(50)),
+        start: (controller) => controller.enqueue(new Uint8Array(50_000)),
         pull: (controller) => controller.error(new Error('connection lost')),
       });
       const init: RequestInit & { duplex: 'half' } = { method: 'POST', body, duplex: 'half' };

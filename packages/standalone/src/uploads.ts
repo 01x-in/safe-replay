@@ -1,8 +1,13 @@
 /** `dropped`: made room for newer uploads. `broken`: the connection was lost. */
 export type Upload = Blob | 'large' | 'dropped' | 'broken';
 
+/** Roughly what an open connection and each received piece cost, besides their bytes. */
+const CONNECTION_COST = 16 * 1024;
+const PIECE_COST = 256;
+
 interface Arriving {
-  size: number;
+  /** Memory in use, which is more than the bytes received. */
+  cost: number;
   dropped: boolean;
   cancel(): void;
 }
@@ -20,7 +25,7 @@ export function uploadReader(
   let total = 0;
 
   function forget(upload: Arriving): void {
-    if (arriving.delete(upload)) total -= upload.size;
+    if (arriving.delete(upload)) total -= upload.cost;
   }
 
   function makeRoom(): void {
@@ -32,27 +37,34 @@ export function uploadReader(
     }
   }
 
+  function charge(upload: Arriving, cost: number): void {
+    upload.cost += cost;
+    total += cost;
+    makeRoom();
+  }
+
   return async (request) => {
     if (Number(request.headers.get('content-length') ?? 0) > maxBytes) return 'large';
     const reader = request.body?.getReader();
     if (!reader) return new Blob([]);
     const cancel = (): void => void reader.cancel().catch(() => undefined);
-    const upload: Arriving = { size: 0, dropped: false, cancel };
+    const upload: Arriving = { cost: 0, dropped: false, cancel };
+    let size = 0;
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     arriving.add(upload);
+    charge(upload, CONNECTION_COST);
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (upload.dropped) return 'dropped';
         if (done) return new Blob(chunks);
-        upload.size += value.byteLength;
-        total += value.byteLength;
-        if (upload.size > maxBytes) {
+        size += value.byteLength;
+        if (size > maxBytes) {
           cancel();
           return 'large';
         }
         chunks.push(value);
-        makeRoom();
+        charge(upload, value.byteLength + PIECE_COST);
       }
     } catch {
       return 'broken';
