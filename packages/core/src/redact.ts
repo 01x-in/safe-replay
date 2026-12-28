@@ -102,11 +102,11 @@ const STRING = `"(?:${ESCAPE}|[^"\\\\\\n\\r\\f])*"|'(?:${ESCAPE}|[^'\\\\\\n\\r\\
 const OPEN_STRING = `"(?:${ESCAPE}|[^"\\\\\\n\\r\\f])*|'(?:${ESCAPE}|[^'\\\\\\n\\r\\f])*`;
 const COMMENT = String.raw`/\*(?:[^*]|\*(?!/))*(?:\*/|$)`;
 // Names can be written with escapes: "u\72l" is "url".
-const URL_START = String.raw`(?:\\0{0,4}75\s?|\\?u)(?:\\0{0,4}72\s?|\\?r)(?:\\0{0,4}6c\s?|\\?l)\(\s*`;
+const URL_START = String.raw`(?:\\0{0,4}[57]5[ \t\n]?|\\?u)(?:\\0{0,4}[57]2[ \t\n]?|\\?r)(?:\\0{0,4}[46]c[ \t\n]?|\\?l)\(\s*`;
 const URL_REST = `(?:(?:${STRING})[^)]*|(?:${ESCAPE}|[^)\\\\])*)`;
 const URL_END = String.raw`(?:\)|$)`;
 // A space after an escaped number belongs to the name: "\63 ontent" is "content".
-const LETTER = `(?:[\\w-]|[^\\x00-\\x7f]|${ESCAPE}|(?<=\\\\[0-9a-f]{1,6})\\s)`;
+const LETTER = `(?:[\\w-]|[^\\x00-\\x7f]|${ESCAPE}|(?<=\\\\[0-9a-f]{1,6})[ \\t\\n])`;
 // Names with escapes or letters outside ASCII are rare, so they all count as text.
 const TEXT_NAME = `(?:content|--${LETTER}+|[\\w-]*(?:[^\\x00-\\x7f]|${ESCAPE})${LETTER}*)`;
 
@@ -119,13 +119,14 @@ const CSS_TOKEN = new RegExp(
     `(?<string>${STRING})`,
     // Browsers skip the rest of the declaration after an open string, so this does too.
     `(?<broken>(?:${OPEN_STRING})(?:${COMMENT}|${URL_START}${URL_REST}${URL_END}|${STRING}|${OPEN_STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
-    `(?<text>(?<![\\w-]|[^\\x00-\\x7f]|\\\\[\\s\\S]|\\\\[0-9a-f]{1,6}\\s)${TEXT_NAME}(?:\\s|${COMMENT})*:)`,
+    `(?<text>(?<![\\w-]|[^\\x00-\\x7f]|\\\\[\\s\\S]|\\\\[0-9a-f]{1,6}[ \\t\\n])${TEXT_NAME}(?:[ \\t\\n]|${COMMENT})*:)`,
     ESCAPE,
     '(?<end>[;}])',
   ].join('|'),
   'gi',
 );
 const COMMENTS = new RegExp(COMMENT, 'g');
+const AFTER_EQUALS = /=(?:\s|\/\*[^*]*\*\/)*$/;
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
@@ -143,7 +144,9 @@ function cleanCssUrl(token: string): string {
 /** Reads the CSS once from start to end, so that every part is seen as what the browser sees. */
 function cleanCss(css: string, isValue: boolean): string {
   let isText = isValue;
-  return css.replace(CSS_TOKEN, (token: string, ...rest: unknown[]) => {
+  // Browsers also start by turning every kind of line end into the same one.
+  const input = css.replace(/\r\n?|\f/g, '\n');
+  return input.replace(CSS_TOKEN, (token: string, ...rest: unknown[]) => {
     const groups = rest.at(-1) as Partial<Record<string, string>>;
     if (groups.comment !== undefined) return '';
     if (groups.imported !== undefined) {
@@ -154,7 +157,8 @@ function cleanCss(css: string, isValue: boolean): string {
     if (groups.string !== undefined) {
       if (isText) return ICON_ESCAPE.test(token) ? token : `"${'*'.repeat(token.length - 2)}"`;
       // An address can also be a plain string, as in `image-set("a.png" 1x)`.
-      const isSelector = css[Number(rest.at(-3)) - 1] === '=';
+      const start = Number(rest.at(-3));
+      const isSelector = AFTER_EQUALS.test(input.slice(Math.max(0, start - 100), start));
       return !isSelector && /[/?]/.test(token) ? '""' : token;
     }
     if (groups.text !== undefined) {

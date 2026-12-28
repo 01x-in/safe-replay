@@ -43,6 +43,7 @@ export function createRunRedactor(): RunRedactor {
   let known = new Map<Text, string>();
   let containers = new Set<Node>();
   const recorded = new WeakMap<Text, string>();
+  /** Every node around a recorded text, because styles can change which one is the container. */
   const recordedIn = new WeakSet<Node>();
 
   /** The nearest node around the text that starts on its own line. */
@@ -72,9 +73,10 @@ export function createRunRedactor(): RunRedactor {
       containers = new Set();
     },
     redact(node): string {
-      const container = findContainer(node.parentNode);
-      if (container) recordedIn.add(container);
-      if (!known.has(node)) compute(container);
+      for (let around = node.parentNode; around; around = around.parentNode) {
+        recordedIn.add(around);
+      }
+      if (!known.has(node)) compute(findContainer(node.parentNode));
       const result = known.get(node) ?? redactPatterns(node.data);
       recorded.set(node, result);
       return result;

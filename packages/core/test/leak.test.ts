@@ -439,6 +439,23 @@ describe('PHI leak test in a real browser', () => {
     expect(changed.join()).not.toContain('example');
   });
 
+  it('updates text next to a change after a paragraph became inline', async () => {
+    const text = await recordPage(
+      `<div><p id="p" data-phi-allow><span>zqjane</span><i id="a">@example.org</i></p></div>`,
+      async (target) => {
+        await target.evaluate(async () => {
+          const paragraph = document.getElementById('p');
+          if (paragraph) paragraph.style.display = 'inline';
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          const node = document.getElementById('a')?.firstChild;
+          if (node) node.nodeValue = ' is ready';
+        });
+      },
+      'readNow',
+    );
+    expect(text).toContain('zqjane');
+  });
+
   it('masks a style element that does not hold CSS', async () => {
     const text = await recordPage(
       `<style type="text/less">@patient: ZQLESSONE Doe;</style>

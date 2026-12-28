@@ -88,6 +88,11 @@ describe('addresses in stylesheets', () => {
     ['a property name with an escaped first letter', '.a{\\63 ontent:"ZQT"}'],
     ['a custom property with other letters', '.a{--größe:"ZQT"}'],
     ['a custom property with an escape', '.a{--a\\:b:"ZQT"}'],
+    ['an address with an escaped capital U', '.a{background:\\55 rl(https://cdn.test/?t=ZQT)}'],
+    ['an address with an escaped capital R', '.a{background:u\\52l(https://cdn.test/?t=ZQT)}'],
+    ['an address with an escaped capital L', '.a{background:ur\\4c(https://cdn.test/?t=ZQT)}'],
+    ['a name with a Windows line end after an escape', '.a{\\63\r\nontent:"ZQT"}'],
+    ['an address with a Windows line end after an escape', '.a{b:\\75\r\nrl(/?t=ZQT)}'],
     ['an address with an escaped name', '.a{background:u\\72l(https://cdn.test/?t=ZQT)}'],
     ['a string that holds an address', '.a::after{content:"see url(" attr(x) "ZQT) ZQT"}'],
     ['a string that holds an import', `.a::after{content:"@import 'ZQT' ZQT"}`],
@@ -116,10 +121,18 @@ describe('addresses in stylesheets', () => {
     ['escapes', '\\{'],
     ['escaped numbers', '\\63 '],
     ['open addresses', 'url('],
+    ['escapes before wide spaces', '\\6\u00a0'],
+    ['wide spaces after a letter', '\u00a0'],
   ])('stays fast on a long run of %s', (_name, part) => {
     const started = performance.now();
     sanitizeCss(part.repeat(100_000));
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it('keeps attribute selectors, however they are spaced', () => {
+    const css = '[class *= "bg-red-500/50"]{color:red}[href=\n"/home"]{color:red}';
+    expect(sanitizeCss(css)).toBe(css);
+    expect(sanitizeCss('[class=/* c */"a/b"]{color:red}')).toBe('[class="a/b"]{color:red}');
   });
 
   it('continues after a broken string', () => {

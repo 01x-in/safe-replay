@@ -294,6 +294,21 @@ describe('dropOldInteractions', () => {
       expect(JSON.stringify(kept)).not.toContain(`"${old}"`);
     });
 
+    it.each([
+      ['marked', setAttribute(4, { selected: true })],
+      [
+        'added',
+        mutation({
+          adds: [{ parentId: 3, nextId: null, node: node(8, 'option', { value: 'a', selected: true }) }],
+        }),
+      ],
+    ])('follows an option that the app %s as selected later', (_name, select) => {
+      const kept = keep(choose('b'), setAttribute(5, { value: 'renamed' }), select);
+      expect(inputs(kept)).toEqual(['a']);
+      expect(inputs(keep(choose('b'), select))).toEqual(['a']);
+      expect(inputs(keep(select, choose('b')))).toEqual(['b']);
+    });
+
     it('updates the value of the list itself when nothing was chosen', () => {
       const kept = JSON.stringify(keep(setAttribute(4, { value: 'renamed' })));
       expect(kept).not.toContain('"a"');

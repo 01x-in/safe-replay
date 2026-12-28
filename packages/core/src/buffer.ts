@@ -124,6 +124,13 @@ class PageModel {
     else this.choices.set(id, option);
   }
 
+  /** The app can also choose an option, by marking it as selected. */
+  private noteSelected(option: number, selected: unknown): void {
+    if (selected === undefined || selected === null || selected === false) return;
+    const list = this.ancestors(option).find((node) => this.tags.get(node) === 'select');
+    if (list !== undefined) this.choices.set(list, option);
+  }
+
   private mutate(data: mutationData): void {
     for (const { id } of data.removes) this.detach(id);
     for (const { node, parentId } of data.adds) {
@@ -138,6 +145,7 @@ class PageModel {
     for (const { id, attributes } of data.attributes) {
       if (typeof attributes.value === 'string') this.values.set(id, attributes.value);
       else if (attributes.value === null) this.values.delete(id);
+      this.noteSelected(id, attributes.selected);
     }
     for (const { id, value } of data.texts) this.texts.set(id, value ?? '');
   }
@@ -169,6 +177,7 @@ class PageModel {
 
   private read(node: serializedNodeWithId): void {
     if (node.type === NodeType.Text) this.texts.set(node.id, node.textContent);
+    if (node.type === NodeType.Element) this.tags.set(node.id, node.tagName);
     if ('childNodes' in node) {
       for (const child of node.childNodes) {
         this.attach(child.id, node.id);
@@ -176,7 +185,7 @@ class PageModel {
       }
     }
     if (node.type !== NodeType.Element) return;
-    this.tags.set(node.id, node.tagName);
+    if (node.tagName === 'option') this.noteSelected(node.id, node.attributes.selected);
     const { value } = node.attributes;
     if (typeof value !== 'string') return;
     this.values.set(node.id, value);
