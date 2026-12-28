@@ -124,6 +124,25 @@ describe('pages', () => {
     expect(policy).not.toContain('script-src');
   });
 
+  it('asks before deleting, without scripts', async () => {
+    const id = await store.save(report, page(), Date.UTC(2026, 11, 28, 9, 5));
+    const list = await (await get('/')).text();
+    expect(list).toContain(`popovertarget="delete-${id}"`);
+    // The form that deletes sits inside the question, not in the row.
+    const question = list.slice(list.indexOf(`<div popover id="delete-${id}"`));
+    expect(question).toContain(`action="https://replays.test/base/replays/${id}/delete"`);
+    expect(list.match(/<form/g)).toHaveLength(1);
+    expect(list).toContain('28 Dec 2026, 09:05 UTC');
+    expect(list).toContain('1 replay on this server');
+  });
+
+  it('adds a way back to the list, without changing the saved file', async () => {
+    const id = await store.save(report, page('<html><body><p>$& play</p></body></html>'), 1);
+    const html = await (await get(`/replays/${id}`)).text();
+    expect(html).toMatch(/<body><a href="\.\.\/"[^>]*>[^<]*All replays<\/a><p>\$& play<\/p>/);
+    expect(new TextDecoder().decode((await store.open(id)) ?? undefined)).not.toContain('All');
+  });
+
   it('needs the password everywhere', async () => {
     const id = await store.save(report, page(), 1);
     for (const path of ['/', `/replays/${id}`]) expect((await get(path, {})).status).toBe(401);

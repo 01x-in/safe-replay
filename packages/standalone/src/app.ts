@@ -9,7 +9,7 @@ import {
 } from '@safe-replay/server';
 import { replayToHtml } from '@safe-replay/viewer';
 import { type Log, type Send, askBackend, askPassword } from './access';
-import { adminPage } from './admin';
+import { adminPage, withBackLink } from './admin';
 import type { Store } from './files';
 import type { Settings } from './settings';
 
@@ -120,8 +120,9 @@ export function createApp(
       await store.remove(id);
       return new Response(null, { status: 303, headers: { location: `${viewer.publicUrl}/` } });
     }
-    const html = await store.open(id);
-    return html ? replayPage(html) : problem(404, 'Replay not found', 'It may have been deleted.');
+    const file = await store.open(id);
+    if (!file) return problem(404, 'Replay not found', 'It may have been deleted.');
+    return replayPage(withBackLink(file));
   }
 
   return async (request) => {
