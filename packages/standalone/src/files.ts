@@ -62,26 +62,37 @@ export async function folderStore(folder: string, maxBytes = Infinity): Promise<
     return (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0);
   }
 
+  async function write(report: Report, html: Uint8Array, savedAt: number): Promise<string> {
+    const { title, description, route } = report;
+    const entry = Buffer.from(JSON.stringify({ title, description, route, savedAt }));
+    if (
+      maxBytes < Infinity &&
+      (await usedBytes()) + html.byteLength + entry.byteLength > maxBytes
+    ) {
+      throw new Error('Storage is full. Delete replays, or raise MAX_STORAGE_MB');
+    }
+    const id = randomBytes(16).toString('hex');
+    const draft = join(folder, `.new-${id}`);
+    await mkdir(draft, { mode: 0o700 });
+    try {
+      await writeFile(join(draft, 'replay.html'), html, { mode: 0o600 });
+      await writeFile(join(draft, 'report.json'), entry, { mode: 0o600 });
+      // Renamed last, so a replay is never listed half-written.
+      await rename(draft, join(folder, id));
+    } catch (error) {
+      await rm(draft, { recursive: true, force: true });
+      throw error;
+    }
+    return id;
+  }
+
+  let lastSave: Promise<unknown> = Promise.resolve();
   const store: Store = {
-    async save(report, html, savedAt = Date.now()) {
-      if (maxBytes < Infinity && (await usedBytes()) + html.byteLength > maxBytes) {
-        throw new Error('Storage is full. Delete replays, or raise MAX_STORAGE_MB');
-      }
-      const id = randomBytes(16).toString('hex');
-      const { title, description, route } = report;
-      const draft = join(folder, `.new-${id}`);
-      await mkdir(draft, { mode: 0o700 });
-      try {
-        await writeFile(join(draft, 'replay.html'), html, { mode: 0o600 });
-        const entry = JSON.stringify({ title, description, route, savedAt });
-        await writeFile(join(draft, 'report.json'), entry, { mode: 0o600 });
-        // Renamed last, so a replay is never listed half-written.
-        await rename(draft, join(folder, id));
-      } catch (error) {
-        await rm(draft, { recursive: true, force: true });
-        throw error;
-      }
-      return id;
+    save(report, html, savedAt = Date.now()) {
+      // One at a time, so reports that arrive together cannot all pass the storage check.
+      const saved = lastSave.then(() => write(report, html, savedAt));
+      lastSave = saved.catch(() => undefined);
+      return saved;
     },
     async list() {
       const ids = (await readdir(folder)).filter((name) => ID.test(name));

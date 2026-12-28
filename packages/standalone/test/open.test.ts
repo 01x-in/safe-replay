@@ -109,6 +109,22 @@ describe('storage limit', () => {
     expect(await small.list()).toHaveLength(2);
   });
 
+  it('holds when many reports arrive at once, and a refused one does not block the next', async () => {
+    const small = await folderStore(folder, 1_500);
+    const saves = await Promise.allSettled(Array.from({ length: 8 }, () => small.save(details, page)));
+    expect(saves.filter(({ status }) => status === 'fulfilled')).toHaveLength(2);
+    const [first] = await small.list();
+    await small.remove(first?.id ?? '');
+    await small.save(details, page);
+    expect(await small.list()).toHaveLength(2);
+  });
+
+  it('counts the text of the report too', async () => {
+    const small = await folderStore(folder, 1_500);
+    const long = { ...details, description: 'x'.repeat(1_000) };
+    await expect(small.save(long, page)).rejects.toThrow('MAX_STORAGE_MB');
+  });
+
   it('tells the reporter that the report was not saved', async () => {
     expect((await app(open, await folderStore(folder, 10))(send())).status).toBe(502);
   });
