@@ -1,4 +1,4 @@
-import type { Saved } from './files';
+import type { Listing, Saved } from './files';
 
 const HEADERS = {
   'content-type': 'text/html; charset=utf-8',
@@ -27,6 +27,7 @@ const STYLES = `
   h1 { margin: 0; font-size: 22px; }
   .note { margin: 4px 0 20px; color: var(--muted); }
   ul, .empty { margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  .problem { margin: 0 0 20px; padding: 12px 20px; border: 1px solid var(--danger); border-radius: 10px; color: var(--danger); }
   .empty { padding: 40px 20px; text-align: center; color: var(--muted); }
   li { display: flex; gap: 16px; align-items: flex-start; padding: 16px 20px; }
   li + li { border-top: 1px solid var(--line); }
@@ -90,11 +91,19 @@ ${description ? `<p class="details">${escape(description)}</p>` : ''}
 }
 
 /** The list of saved replays. Works without scripts. */
-export function adminPage(saved: Saved[], publicUrl: string, keepDays: number): Response {
-  const count = saved.length === 1 ? '1 replay' : `${saved.length} replays`;
+export function adminPage(
+  { replays, unreadable }: Listing,
+  publicUrl: string,
+  keepDays: number,
+): Response {
+  const amount = (count: number): string => (count === 1 ? '1 replay' : `${count} replays`);
   const kept =
     keepDays > 0 ? `Each is deleted after ${keepDays} days.` : 'Kept until you delete them.';
-  const list = saved.map((entry) => row(entry, publicUrl)).join('\n');
+  const problem = unreadable
+    ? `<p class="problem" role="alert">${amount(unreadable)} could not be read and cannot be shown here. The server log says why.</p>`
+    : '';
+  const empty = unreadable ? '' : '<p class="empty">No reports yet. New ones appear here.</p>';
+  const list = replays.map((entry) => row(entry, publicUrl)).join('\n');
   return new Response(
     `<!doctype html>
 <html lang="en">
@@ -107,8 +116,9 @@ export function adminPage(saved: Saved[], publicUrl: string, keepDays: number): 
 <body>
 <main>
 <h1>Replays</h1>
-<p class="note">${count} on this server. ${kept}</p>
-${list ? `<ul>${list}</ul>` : '<p class="empty">No reports yet. New ones appear here.</p>'}
+<p class="note">${amount(replays.length)} on this server. ${kept}</p>
+${problem}
+${list ? `<ul>${list}</ul>` : empty}
 </main>
 </body>
 </html>

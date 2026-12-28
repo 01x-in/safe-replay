@@ -30,12 +30,12 @@ describe('folderStore', () => {
   it('saves, lists newest first, opens and removes', async () => {
     const first = await store.save(report, page(), 1_000);
     const second = await store.save({ ...report, title: 'Second' }, page('<p>two</p>'), 2_000);
-    expect((await store.list()).map(({ id }) => id)).toEqual([second, first]);
-    expect((await store.list())[0]).toMatchObject({ title: 'Second', savedAt: 2_000 });
+    expect((await store.list()).replays.map(({ id }) => id)).toEqual([second, first]);
+    expect((await store.list()).replays[0]).toMatchObject({ title: 'Second', savedAt: 2_000 });
     expect(new TextDecoder().decode((await store.open(second)) ?? undefined)).toBe('<p>two</p>');
     await store.remove(second);
     expect(await store.open(second)).toBeNull();
-    expect(await store.list()).toHaveLength(1);
+    expect((await store.list()).replays).toHaveLength(1);
   });
 
   it('never leaves its folder', async () => {
@@ -52,7 +52,7 @@ describe('folderStore', () => {
     await mkdir(join(folder, 'b'.repeat(32)));
     await writeFile(join(folder, 'b'.repeat(32), 'report.json'), '{');
     await store.save(report, page(), 1);
-    expect(await store.list()).toHaveLength(1);
+    expect((await store.list()).replays).toHaveLength(1);
   });
 
   it('works next to a folder that it may not read', async () => {
@@ -60,7 +60,7 @@ describe('folderStore', () => {
     await mkdir(join(folder, 'lost+found'));
     await chmod(join(folder, 'lost+found'), 0);
     await limited.save(report, page(), 1);
-    expect(await limited.list()).toHaveLength(1);
+    expect((await limited.list()).replays).toHaveLength(1);
     await chmod(join(folder, 'lost+found'), 0o700);
   });
 
@@ -83,9 +83,31 @@ describe('folderStore', () => {
       await mkdir(join(folder, broken, 'report.json'), { recursive: true });
     });
 
+    it('says on the page that the list is not complete', async () => {
+      const settings = {
+        ALLOWED_ORIGINS: 'https://app.test',
+        PUBLIC_URL: 'https://replays.test',
+        VIEWER_PASSWORD: password,
+        DATA_DIR: '/data',
+      };
+      const handle = createApp(readSettings(settings), { fetch, log: () => undefined, store });
+      const show = async (): Promise<string> =>
+        (await handle(new Request('http://server/replays/', { headers: login }))).text();
+      const alone = await show();
+      expect(alone).toContain('1 replay could not be read');
+      expect(alone).not.toContain('No reports yet');
+
+      await store.save(report, page(), 1);
+      await mkdir(join(folder, 'e'.repeat(32)));
+      await writeFile(join(folder, 'e'.repeat(32), 'report.json'), '{');
+      const list = await show();
+      expect(list).toContain('2 replays could not be read');
+      expect(list).toContain('1 replay on this server');
+    });
+
     it('lists the others and logs the problem', async () => {
       const id = await store.save(report, page(), 1);
-      expect((await store.list()).map((saved) => saved.id)).toEqual([id]);
+      expect((await store.list()).replays.map((saved) => saved.id)).toEqual([id]);
       expect(String(lines[0]?.[0])).toContain(broken);
     });
 
@@ -105,7 +127,13 @@ describe('folderStore', () => {
     await store.save({ ...report, title: 'Old' }, page(), 1_000);
     await store.save({ ...report, title: 'New' }, page(), 5_000);
     expect(await store.removeOlderThan(5_000)).toBe(1);
-    expect((await store.list()).map(({ title }) => title)).toEqual(['New']);
+    expect((await store.list()).replays.map(({ title }) => title)).toEqual(['New']);
+  });
+
+  it('removes many old replays in one go', async () => {
+    await Promise.all(Array.from({ length: 80 }, (_, i) => store.save(report, page(), i)));
+    expect(await store.removeOlderThan(70)).toBe(70);
+    expect((await store.list()).replays).toHaveLength(10);
   });
 
   it('stops at startup if the folder cannot be used', async () => {
@@ -198,7 +226,7 @@ describe('pages', () => {
     for (const path of ['/replays/', `/replays/${id}`])
       expect((await get(path, {})).status).toBe(401);
     expect((await remove(id, { origin: 'https://replays.test' })).status).toBe(401);
-    expect(await store.list()).toHaveLength(1);
+    expect((await store.list()).replays).toHaveLength(1);
   });
 
   it('deletes only from its own page, not from another website', async () => {
@@ -208,12 +236,12 @@ describe('pages', () => {
       expect((await remove(id, headers)).status).toBe(403);
     }
     expect((await get(`/replays/${id}/delete`)).status).toBe(404);
-    expect(await store.list()).toHaveLength(1);
+    expect((await store.list()).replays).toHaveLength(1);
 
     const done = await remove(id, { ...login, origin: 'https://replays.test' });
     expect(done.status).toBe(303);
     expect(done.headers.get('location')).toBe('https://replays.test/base/replays/');
-    expect(await store.list()).toHaveLength(0);
+    expect((await store.list()).replays).toHaveLength(0);
   });
 
   it('asks for the password only below /replays/, so browsers send it nowhere else', async () => {
@@ -255,7 +283,7 @@ describe('pages', () => {
     );
     expect(response.status).toBe(201);
     expect(sent.map(({ url }) => url)).toEqual(['https://api.github.com/repos/a/b/issues']);
-    const [saved] = await store.list();
+    const [saved] = (await store.list()).replays;
     expect(sent[0]?.body).toContain(`https://replays.test/base/replays/${saved?.id}`);
   });
 

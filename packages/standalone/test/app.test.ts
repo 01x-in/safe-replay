@@ -218,7 +218,7 @@ describe('the Watch replay link in a Linear issue', () => {
     )(report());
     expect(response.status).toBe(207);
     expect(await response.json()).toMatchObject({ failed: [{ name: 'linear' }] });
-    expect(await store.list()).toHaveLength(1);
+    expect((await store.list()).replays).toHaveLength(1);
   });
 
   it('does not exist without PUBLIC_URL', async () => {

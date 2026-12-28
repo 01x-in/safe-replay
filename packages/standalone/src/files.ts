@@ -29,11 +29,17 @@ export interface Saved extends z.infer<typeof EntrySchema> {
   id: string;
 }
 
+export interface Listing {
+  /** Newest first. */
+  replays: Saved[];
+  /** How many more are kept here, but could not be read. */
+  unreadable: number;
+}
+
 /** Where replays are kept. Another kind of storage only has to implement this. */
 export interface Store {
   save(report: Report, html: Uint8Array, savedAt?: number): Promise<string>;
-  /** Newest first. */
-  list(): Promise<Saved[]>;
+  list(): Promise<Listing>;
   open(id: string): Promise<Uint8Array<ArrayBuffer> | null>;
   remove(id: string): Promise<void>;
   removeOlderThan(time: number): Promise<number>;
@@ -72,27 +78,29 @@ export async function folderStore(
   const savedIds = async (): Promise<string[]> =>
     (await readdir(folder)).filter((name) => ID.test(name));
 
-  async function read(id: string): Promise<Saved | null> {
+  async function read(id: string): Promise<Saved | 'missing' | 'unreadable'> {
     let text: string;
     try {
       text = await readFile(join(folder, id, 'report.json'), 'utf8');
     } catch (error) {
-      // Missing means deleted a moment ago. One bad entry must not hide the others.
-      if (!isMissing(error)) log(`Replay ${id} cannot be read`, error);
-      return null;
+      if (isMissing(error)) return 'missing'; // Deleted a moment ago.
+      // Not thrown, because one bad entry must not hide the others.
+      log(`Replay ${id} cannot be read`, error);
+      return 'unreadable';
     }
     try {
       return { id, ...EntrySchema.parse(JSON.parse(text)) };
     } catch {
       log(`Replay ${id} has a damaged report.json`);
-      return null;
+      return 'unreadable';
     }
   }
 
   /** Falls back to the age of the folder, so an unreadable replay is not kept forever. */
   async function isOlderThan(id: string, time: number): Promise<boolean> {
     const saved = await read(id);
-    return (saved?.savedAt ?? (await stat(join(folder, id))).mtimeMs) < time;
+    const age = typeof saved === 'string' ? (await stat(join(folder, id))).mtimeMs : saved.savedAt;
+    return age < time;
   }
 
   async function sizeOf(path: string): Promise<number> {
@@ -154,8 +162,13 @@ export async function folderStore(
       return saved;
     },
     async list() {
-      const saved = (await inBatches(await savedIds(), read)).filter((entry) => entry !== null);
-      return saved.sort((a, b) => b.savedAt - a.savedAt);
+      const entries = await inBatches(await savedIds(), read);
+      return {
+        replays: entries
+          .filter((entry) => typeof entry !== 'string')
+          .sort((a, b) => b.savedAt - a.savedAt),
+        unreadable: entries.filter((entry) => entry === 'unreadable').length,
+      };
     },
     async open(id) {
       if (!ID.test(id)) return null;
@@ -172,18 +185,18 @@ export async function folderStore(
       usedBytes = undefined;
     },
     async removeOlderThan(time) {
-      let removed = 0;
-      for (const id of await savedIds()) {
+      const removed = await inBatches(await savedIds(), async (id) => {
         try {
-          if (!(await isOlderThan(id, time))) continue;
+          if (!(await isOlderThan(id, time))) return false;
           await store.remove(id);
-          removed += 1;
+          return true;
         } catch (error) {
           // The others must still be deleted on time.
           if (!isMissing(error)) log(`Replay ${id} could not be deleted`, error);
+          return false;
         }
-      }
-      return removed;
+      });
+      return removed.filter(Boolean).length;
     },
   };
   return store;

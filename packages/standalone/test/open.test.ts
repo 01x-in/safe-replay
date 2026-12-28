@@ -59,13 +59,13 @@ describe('reports without a login check', () => {
     expect((await handle(send())).status).toBe(201);
     expect((await handle(send('https://evil.test'))).status).toBe(403);
     expect(calls).toEqual([]);
-    expect(await store.list()).toHaveLength(1);
+    expect((await store.list()).replays).toHaveLength(1);
   });
 
   it('still needs the login for watching', async () => {
     const handle = app(env);
     await handle(send());
-    const id = (await store.list())[0]?.id;
+    const id = (await store.list()).replays[0]?.id;
     for (const path of ['/replays/', `/replays/${id}`]) {
       expect((await handle(new Request(`http://server${path}`))).status).toBe(401);
     }
@@ -86,7 +86,7 @@ describe('reports without a login check', () => {
     expect(refused.status).toBe(429);
     expect(refused.headers.get('retry-after')).toBe('60');
     expect(refused.headers.get('access-control-allow-origin')).toBe(origin);
-    expect(await store.list()).toHaveLength(2);
+    expect((await store.list()).replays).toHaveLength(2);
     vi.setSystemTime(1_060_000);
     expect((await handle(send())).status).toBe(201);
   });
@@ -159,12 +159,39 @@ describe('many reports at once', () => {
     expect((await handle(send())).status).toBe(201);
   });
 
+  it('asks the backend about only so many at once, then accepts again', async () => {
+    let asked = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const settings = readSettings({ ...env, REPORT_AUTH_URL: 'http://api.test/me' });
+    const handle = createApp(settings, {
+      async fetch() {
+        asked += 1;
+        await held;
+        return new Response(null, { status: 401 });
+      },
+      log: () => undefined,
+      store,
+    });
+    const answers = Array.from({ length: 150 }, () => handle(send()));
+    const refused = await handle(send());
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get('retry-after')).toBe('10');
+    expect(asked).toBe(100);
+    release();
+    const statuses = (await Promise.all(answers)).map(({ status }) => status);
+    expect(statuses.filter((status) => status === 401)).toHaveLength(100);
+    expect((await handle(send())).status).toBe(401);
+  });
+
   it('never goes over the limit per minute', async () => {
     const handle = app({ ...env, REPORTS_PER_MINUTE: '3' });
     const answers = await Promise.all(Array.from({ length: 9 }, () => handle(send())));
     expect(answers.filter(({ status }) => status === 201)).toHaveLength(3);
     expect(answers.filter(({ status }) => status === 429)).toHaveLength(6);
-    expect(await store.list()).toHaveLength(3);
+    expect((await store.list()).replays).toHaveLength(3);
   });
 
   it('counts refused reports that were costly to unpack', async () => {
@@ -183,10 +210,10 @@ describe('storage limit', () => {
     const first = await small.save(details, page);
     await small.save(details, page);
     await expect(small.save(details, page)).rejects.toThrow('MAX_STORAGE_MB');
-    expect(await small.list()).toHaveLength(2);
+    expect((await small.list()).replays).toHaveLength(2);
     await small.remove(first);
     await small.save(details, page);
-    expect(await small.list()).toHaveLength(2);
+    expect((await small.list()).replays).toHaveLength(2);
   });
 
   it('holds when many reports arrive at once, and a refused one does not block the next', async () => {
@@ -195,10 +222,10 @@ describe('storage limit', () => {
       Array.from({ length: 8 }, () => small.save(details, page)),
     );
     expect(saves.filter(({ status }) => status === 'fulfilled')).toHaveLength(2);
-    const [first] = await small.list();
+    const [first] = (await small.list()).replays;
     await small.remove(first?.id ?? '');
     await small.save(details, page);
-    expect(await small.list()).toHaveLength(2);
+    expect((await small.list()).replays).toHaveLength(2);
   });
 
   it('counts the text of the report too', async () => {

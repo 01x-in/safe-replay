@@ -28,6 +28,8 @@ const MAX_UPLOAD_BYTES = MAX_REPLAY_BYTES + 64 * 1024;
 const MAX_ARRIVING_BYTES = 10 * MAX_UPLOAD_BYTES;
 /** Complete reports stay in memory until they are delivered, so only so many may run at once. */
 const MAX_IN_PROGRESS = 10;
+/** Questions to the team's backend that may be open at once, so a flood is not passed on to it. */
+const MAX_LOGIN_CHECKS = 100;
 /** A broken request this small costs almost nothing, so it does not count towards the limit. */
 const FREE_BYTES = 4 * 1024;
 
@@ -71,6 +73,7 @@ export function createApp(
   const mayReport =
     'authUrl' in reports ? askBackend('REPORT_AUTH_URL', reports.authUrl, send, log) : () => true;
   const receiveUpload = uploadReader(MAX_UPLOAD_BYTES, MAX_ARRIVING_BYTES);
+  let loginChecks = 0;
   let inProgress = 0;
   const report = createReportHandler({
     destinations: [first, ...others],
@@ -91,11 +94,22 @@ export function createApp(
       ? askPassword(viewer.access.password, viewer.access.user)
       : askBackend('VIEWER_AUTH_URL', viewer.access.authUrl, send, log)
     : () => false;
+  /** Null if too many checks are open. */
+  async function checkLogin(request: Request): Promise<boolean | null> {
+    if (loginChecks >= MAX_LOGIN_CHECKS) return null;
+    loginChecks += 1;
+    try {
+      return await mayReport(request);
+    } finally {
+      loginChecks -= 1;
+    }
+  }
+
   async function accept(request: Request): Promise<Response> {
     if (request.method !== 'POST') return report(request);
-    if (!(await mayReport(request))) {
-      return problem(401, 'Unauthorized', 'You are not allowed to send reports.');
-    }
+    const allowed = await checkLogin(request);
+    if (allowed === null) return retryLater(503, 'Too busy', 10);
+    if (!allowed) return problem(401, 'Unauthorized', 'You are not allowed to send reports.');
     if (limit?.isReached()) return retryLater(429, 'Too many reports', 60);
 
     // Only complete uploads take one of the places below, so slow ones cannot block the others.
