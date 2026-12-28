@@ -26,8 +26,13 @@ interface Range {
   end: number;
 }
 
-const findIdentifiers = (text: string, offset: number): Range[] =>
-  PATTERNS.flatMap((pattern) =>
+// Where texts touch, a word can start or end in the middle of the joined text.
+const UNBOUNDED = PATTERNS.map(
+  (pattern) => new RegExp(pattern.source.replaceAll('\\b', ''), pattern.flags),
+);
+
+const findIdentifiers = (text: string, offset: number, patterns = PATTERNS): Range[] =>
+  patterns.flatMap((pattern) =>
     [...text.matchAll(pattern)].map(({ index, 0: match }) => ({
       start: offset + index,
       end: offset + index + match.length,
@@ -46,9 +51,10 @@ function mergeRanges(ranges: Range[]): Range[] {
 
 /** Redacts texts that read as one, so an identifier split between them is found too. */
 export function redactPieces(pieces: readonly string[]): string[] {
-  const found = findIdentifiers(pieces.join(''), 0);
+  const joined = pieces.join('');
+  const found = pieces.length > 1 ? findIdentifiers(joined, 0) : [];
+  if (pieces.length > 1) found.push(...findIdentifiers(joined, 0, UNBOUNDED));
   let offset = 0;
-  // Each piece is also checked alone: joined to its neighbour, "2" + "03/14/1962" is no date.
   for (const piece of pieces) {
     found.push(...findIdentifiers(piece, offset));
     offset += piece.length;

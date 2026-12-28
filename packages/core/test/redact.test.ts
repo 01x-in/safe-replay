@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { maskText, redactPatterns, sanitizeCss } from '../src/redact';
+import { maskText, redactPatterns, redactPieces, sanitizeCss } from '../src/redact';
 
 describe('redactPatterns', () => {
   it.each([
@@ -31,6 +31,24 @@ describe('redactPatterns', () => {
 describe('maskText', () => {
   it('keeps layout but no characters', () => {
     expect(maskText('Jane Doe\n 42')).toBe('**** ***\n **');
+  });
+});
+
+describe('redactPieces', () => {
+  it.each([
+    ['a split date', ['Visit2', '03/14', '/1962', 'Room'], ['03/14', '/1962']],
+    ['a split written date', ['Room', 'May', ' 3, 1962'], ['May', '3, 1962']],
+    ['a split record number', ['Chart', 'MRN ', 'A12', 'ok'], ['A12']],
+    ['a split IP address', ['v2', '10.0', '.0.1', 'x'], ['10.0', '.0.1']],
+  ])('finds %s that touches other text', (_name, pieces, hidden) => {
+    const result = redactPieces(pieces);
+    expect(result).toHaveLength(pieces.length);
+    for (const part of hidden) expect(result.join('|')).not.toContain(part);
+  });
+
+  it('leaves ordinary text alone', () => {
+    const pieces = ['Take ', '2', ' tablets, ', '20 mg', ' each'];
+    expect(redactPieces(pieces)).toEqual(pieces);
   });
 });
 

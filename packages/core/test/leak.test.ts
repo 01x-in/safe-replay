@@ -391,6 +391,10 @@ describe('PHI leak test in a real browser', () => {
     'name="OTPCode"',
     'id="PINCode"',
     'name="userSSNInput"',
+    'name="2FA"',
+    'name="user2FACode"',
+    'name="userPassCode"',
+    'name="loginPassWord"',
   ])(
     'never records an allowed field that looks like a code: %s',
     async (attribute) => {

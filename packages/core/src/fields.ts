@@ -5,16 +5,18 @@ const SECRET_AUTOCOMPLETE =
 
 // Many code and password fields carry no other sign than their name.
 const SECRET_NAME =
-  /(?:^|[^a-z])(?:otp|totp|mfa|2fa|pin|cvv|cvc|csc|ssn|passcode|password|passwd|pwd|one[^a-z]?time|(?:security|verification|auth|access|login|sms)[^a-z]?code|card[^a-z]?(?:number|no))(?:[^a-z]|$)/i;
+  /(?:^|[^a-z])(?:otp|totp|mfa|2[^a-z]?fa|pin|cvv|cvc|csc|ssn|pass[^a-z]?(?:code|word)|passwd|pwd|one[^a-z]?time|(?:security|verification|auth|access|login|sms)[^a-z]?code|card[^a-z]?(?:number|no))(?:[^a-z]|$)/i;
 const NAMING = ['name', 'id', 'placeholder', 'aria-label'];
 
 function hasSecretName(element: Element): boolean {
   return NAMING.some((name) => {
+    const value = element.getAttribute(name) ?? '';
     // Splits names into words: "userPIN" and "OTPCode" become "user-PIN" and "OTP-Code".
-    const words = (element.getAttribute(name) ?? '')
+    const words = value
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
-      .replace(/([a-z\d])([A-Z])/g, '$1-$2');
-    return SECRET_NAME.test(words);
+      .replace(/([a-z\d])([A-Z])/g, '$1-$2')
+      .replace(/([a-z])(\d)/gi, '$1-$2');
+    return SECRET_NAME.test(value) || SECRET_NAME.test(words);
   });
 }
 
