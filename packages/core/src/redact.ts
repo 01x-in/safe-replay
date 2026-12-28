@@ -120,7 +120,8 @@ const CSS_TOKEN = new RegExp(
     `(?<comment>${COMMENT})`,
     `(?<rule>@import\\s*)(?<imported>${STRING})`,
     `${URL_START}(?<url>${URL_REST})${URL_END}`,
-    `(?<selector>\\[${GAP}(?<attribute>(?:${LETTER}|[|*])+)${GAP}[~|^$*]?=${GAP})(?<value>${STRING}|${LETTER}+)`,
+    `(?<selector>\\[${GAP}(?<attribute>(?:${LETTER}|[|*])+)${GAP}[~|^$*]?=${GAP})(?<value>${STRING}|${LETTER}+(?!${LETTER}|\\())`,
+    `(?<=[.#])(?<name>${LETTER}+)`,
     `(?<string>${STRING})`,
     // Browsers skip the rest of the declaration after an open string, so this does too.
     `(?<broken>(?:${OPEN_STRING})(?:${COMMENT}|${URL_START}${URL_REST}${URL_END}|${STRING}|${OPEN_STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
@@ -134,6 +135,19 @@ const COMMENTS = new RegExp(COMMENT, 'g');
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
+
+/** Turns `\40` and `\@` into the character they stand for. */
+const decodeEscapes = (css: string): string =>
+  css.replace(/\\(?:([0-9a-f]{1,6})[ \t\n]?|([\s\S]))/gi, (_match, hex?: string, char = '') => {
+    if (hex === undefined) return char === '\n' ? '' : char;
+    const code = Number.parseInt(hex, 16);
+    return code > 0x10ffff ? '\ufffd' : String.fromCodePoint(code);
+  });
+
+function hasIdentifier(css: string): boolean {
+  const text = decodeEscapes(css);
+  return redactPatterns(text) !== text;
+}
 
 const quote = (text: string): string => `"${text.replaceAll('"', '%22')}"`;
 
@@ -162,9 +176,10 @@ function cleanCss(css: string, isValue: boolean): string {
       const { selector, attribute = '', value = '' } = groups;
       // Other attributes are not recorded, so their selectors cannot match in the replay anyway.
       const name = attribute.replace(/[|*]+$/, '').toLowerCase();
-      const isKept = !isText && STRUCTURAL.has(name) && redactPatterns(value) === value;
+      const isKept = !isText && STRUCTURAL.has(name) && !hasIdentifier(value);
       return selector.replace(COMMENTS, '') + (isKept ? value : '""');
     }
+    if (groups.name !== undefined) return hasIdentifier(token) ? 'redacted' : token;
     if (groups.string !== undefined) {
       if (isText) return ICON_ESCAPE.test(token) ? token : `"${'*'.repeat(token.length - 2)}"`;
       // An address can also be a plain string, as in `image-set("a.png" 1x)`.

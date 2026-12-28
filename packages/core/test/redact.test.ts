@@ -144,10 +144,28 @@ describe('addresses in stylesheets', () => {
     ['a namespace', '[svg|href="ZQT"]'],
     ['an escaped name', '[hre\\66="ZQT"]'],
     ['an identifier in a class', '[class="mrn-123-45-6789"]'],
+    ['an identifier with escapes', '[id=ZQT\\@example\\.org]'],
+    ['an identifier with escaped digits', '[id="12\\33 -45-6789"]'],
+    ['an address as a value', '[class=url(/p?token=ZQT)]'],
   ])('removes %s from an attribute selector', (_name, selector) => {
     const clean = sanitizeCss(`${selector}{color:red}`);
     expect(clean).not.toMatch(/ZQT|6789/);
     expect(clean).toContain('{color:red}');
+  });
+
+  it.each(['#ZQT\\@example\\.org', '.mrn-123-45-6789', 'a.x#p-12\\33 -45-6789:hover'])(
+    'removes an identifier from the selector %s',
+    (selector) => {
+      const clean = sanitizeCss(`${selector}{color:red}.w-1\\/2{color:#fff}`);
+      expect(clean).not.toMatch(/ZQT|6789/);
+      expect(clean).toContain('{color:red}.w-1\\/2{color:#fff}');
+    },
+  );
+
+  it('removes an address from a custom property that looks like a selector', () => {
+    const css = '--x:[src=url(/p?token=ZQT)]';
+    expect(sanitizeCss(`.a{${css}}`)).not.toContain('ZQT');
+    expect(sanitizeCssValue(css)).not.toContain('ZQT');
   });
 
   it('keeps font names in rules for classes with escapes', () => {
