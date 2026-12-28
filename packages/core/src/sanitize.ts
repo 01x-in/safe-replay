@@ -68,8 +68,12 @@ export function createSanitizer(
     return node?.nodeType === 3 && !replaced ? runs.redact(node as Text) : redactPatterns(text);
   };
 
-  const isStyle = (id: number): boolean =>
-    elementFor(getNode(id)?.parentNode)?.tagName.toLowerCase() === 'style';
+  /** Whether the text is CSS. A style element of another type can hold anything. */
+  const isCss = (id: number): boolean => {
+    const element = elementFor(getNode(id)?.parentNode);
+    if (element?.tagName.toLowerCase() !== 'style') return false;
+    return /^(?:text\/css)?$/i.test(element.getAttribute('type') ?? '');
+  };
 
   /**
    * Texts that did not change themselves, but whose neighbour did: "jane" can be shown next to
@@ -78,10 +82,7 @@ export function createSanitizer(
   const neighbourTexts = (data: mutationData): textMutation[] => {
     const parents = new Set<Node>();
     const note = (node: Node | null | undefined): void => {
-      const element = elementFor(node);
-      // Skips masked areas, so that a busy page costs nothing extra.
-      if (!node || !element) return;
-      if (policy.isAllowed(element) || policy.isAllowed(element.parentElement)) parents.add(node);
+      if (node) parents.add(node);
     };
     for (const text of data.texts) note(getNode(text.id)?.parentNode);
     for (const change of [...data.adds, ...data.removes]) note(getNode(change.parentId));
@@ -149,7 +150,7 @@ export function createSanitizer(
       case NodeType.Text:
         return {
           ...input,
-          textContent: input.isStyle || isStyle(input.id)
+          textContent: isCss(input.id)
             ? sanitizeCss(input.textContent)
             : pageText(input.id, input.textContent),
         };
@@ -205,7 +206,7 @@ export function createSanitizer(
             .map(attributeChange),
           texts: texts.map(({ id, value }) => {
             if (value === null) return { id, value };
-            return { id, value: isStyle(id) ? sanitizeCss(value) : pageText(id, value) };
+            return { id, value: isCss(id) ? sanitizeCss(value) : pageText(id, value) };
           }),
         };
       }

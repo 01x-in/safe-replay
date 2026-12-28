@@ -125,7 +125,7 @@ const maskStrings = (css: string): string =>
 
 /** Stylesheets: drop image URLs, and mask text that CSS puts on the page. */
 export function sanitizeCss(css: string): string {
-  return stripUrls(css.replace(/\/\*[\s\S]*?\*\//g, '')).replace(
+  return stripUrls(css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')).replace(
     TEXT_DECLARATION,
     (_match, property: string, value: string) => property + maskStrings(value),
   );

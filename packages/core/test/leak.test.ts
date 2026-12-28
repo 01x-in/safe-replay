@@ -375,6 +375,11 @@ describe('PHI leak test in a real browser', () => {
     ['for', '<label for="c">Verification code</label><input id="c" class="field" data-phi-allow>'],
     ['around', '<label>Your PIN <input class="field" data-phi-allow></label>'],
     ['by id', '<b id="l">Security code</b><input aria-labelledby="l" class="field" data-phi-allow>'],
+    [
+      'in two parts',
+      '<b id="l">Verification</b><i id="k">code</i><input aria-labelledby="l k" class="field" data-phi-allow>',
+    ],
+    ['over two lines', '<label>Verification\n      code <input class="field" data-phi-allow></label>'],
   ])('never records an allowed field whose label names a code: %s', async (_name, body) => {
     const text = await recordPage(`${body}<button>Next</button>`, async (target) => {
       await target.locator('.field').pressSequentially('482913');
@@ -409,6 +414,62 @@ describe('PHI leak test in a real browser', () => {
       },
     );
     expect(text).not.toContain('zqp');
+  });
+
+  it('updates allowed text when the masked text next to it changes what is redacted', async () => {
+    const text = await recordPage(
+      `<p><span data-phi-allow>zqjane</span><b><i id="a">@example.org</i></b></p>
+       <p><span data-phi-allow>zqmary</span><b><i id="b"> is ready</i></b></p>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const set = (id: string, value: string): void => {
+            const node = document.getElementById(id)?.firstChild;
+            if (node) node.nodeValue = value;
+          };
+          set('a', ' is ready');
+          set('b', '@example.org');
+        });
+      },
+      'readNow',
+    );
+    const events: { data: { texts?: { value: string }[] } }[] = JSON.parse(text);
+    const changed = events.flatMap((event) => event.data.texts ?? []).map((entry) => entry.value);
+    expect(changed).toContain('zqjane');
+    expect(changed).toContain('[redacted]');
+    expect(changed.join()).not.toContain('example');
+  });
+
+  it('masks a style element that does not hold CSS', async () => {
+    const text = await recordPage(
+      `<style type="text/less">@patient: ZQLESSONE Doe;</style>
+       <style id="less" type="text/less">@patient: x;</style>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const node = document.getElementById('less')?.firstChild;
+          if (node) node.nodeValue = '@patient: ZQLESSTWO Doe;';
+        });
+      },
+    );
+    expect(canaries(text)).toEqual([]);
+  });
+
+  it('records an editor that the user leaves from a control in a shadow root', async () => {
+    const text = await recordPage(
+      `<div id="field" contenteditable data-phi-allow><p id="line">x</p><span id="host"></span></div>
+       <button>Next</button>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const root = document.getElementById('host')?.attachShadow({ mode: 'open' });
+          root?.append(document.createElement('input'));
+        });
+        await target.locator('#line').click();
+        await target.keyboard.type(' Blue form');
+        await target.locator('#host input').focus();
+        await target.getByRole('button').focus();
+      },
+      'readNow',
+    );
+    expect(text).toContain('Blue form');
   });
 
   it('updates unchanged text when the text next to it changes what is redacted', async () => {

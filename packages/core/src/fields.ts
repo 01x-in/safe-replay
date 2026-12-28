@@ -5,7 +5,7 @@ const SECRET_AUTOCOMPLETE =
 
 // Many code and password fields carry no other sign than their name.
 const SECRET_NAME =
-  /(?:^|[^a-z])(?:otp|totp|mfa|2[^a-z]?fa|pin|cvv|cvc|csc|ssn|pass[^a-z]?(?:code|word)|passwd|pwd|one[^a-z]?time|(?:security|verification|auth|access|login|sms)[^a-z]?code|card[^a-z]?(?:number|no))(?:[^a-z]|$)/i;
+  /(?:^|[^a-z])(?:otp|totp|mfa|2[^a-z]{0,3}fa|pin|cvv|cvc|csc|ssn|pass[^a-z]{0,3}(?:code|word)|passwd|pwd|one[^a-z]{0,3}time|(?:security|verification|auth|access|login|sms)[^a-z]{0,3}code|card[^a-z]{0,3}(?:number|no))(?:[^a-z]|$)/i;
 const NAMING = ['name', 'id', 'placeholder', 'aria-label'];
 
 /** The text of `<label>` elements and of the elements that `aria-labelledby` points to. */
@@ -13,14 +13,16 @@ function labelTexts(element: HTMLInputElement | HTMLTextAreaElement): string[] {
   const root = element.getRootNode();
   const scope = 'getElementById' in root ? (root as Document | ShadowRoot) : null;
   const ids = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
-  return [...(element.labels ?? []), ...ids.map((id) => scope?.getElementById(id))].map(
-    (label) => label?.textContent ?? '',
-  );
+  const read = (label: Element | null | undefined): string => label?.textContent ?? '';
+  // The elements that `aria-labelledby` lists are read out as one label.
+  const listed = ids.map((id) => read(scope?.getElementById(id))).join(' ');
+  return [...(element.labels ?? [])].map(read).concat(listed);
 }
 
 function hasSecretName(element: HTMLInputElement | HTMLTextAreaElement): boolean {
   const names = NAMING.map((name) => element.getAttribute(name) ?? '');
-  return [...names, ...labelTexts(element)].some((value) => {
+  return [...names, ...labelTexts(element)].some((name) => {
+    const value = name.replace(/\s+/g, ' ');
     // Splits names into words: "userPIN" and "OTPCode" become "user-PIN" and "OTP-Code".
     const words = value
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
@@ -57,8 +59,11 @@ const committed = new WeakMap<Element, string>();
 /** The outermost rich-text editor that contains the element, or is the element. */
 function editorAround(element: Element): Element | null {
   let editor: Element | null = null;
-  for (let node: Element | null = element; node; node = node.parentElement) {
+  let node: Element | null = element;
+  while (node) {
     if ('isContentEditable' in node && node.isContentEditable === true) editor = node;
+    const root: Node = node.getRootNode();
+    node = node.parentElement ?? ('host' in root ? (root as ShadowRoot).host : null);
   }
   return editor;
 }

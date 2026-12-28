@@ -43,13 +43,19 @@ export function createRunRedactor(): RunRedactor {
   let known = new Map<Text, string>();
   let containers = new Set<Node>();
   const recorded = new WeakMap<Text, string>();
+  const recordedIn = new WeakSet<Node>();
 
-  /** Redacts everything that can share a line with the children of `parent`. */
-  const compute = (parent: Node | null): Text[] => {
+  /** The nearest node around the text that starts on its own line. */
+  const findContainer = (parent: Node | null): Node | null => {
     let container = parent;
     while (isElement(container) && container.parentNode && isInline(container)) {
       container = container.parentNode;
     }
+    return container;
+  };
+
+  /** Redacts everything in the container, and returns its texts the first time. */
+  const compute = (container: Node | null): Text[] => {
     if (!container || containers.has(container)) return [];
     containers.add(container);
     const runs = collectRuns(container);
@@ -66,13 +72,18 @@ export function createRunRedactor(): RunRedactor {
       containers = new Set();
     },
     redact(node): string {
-      if (!known.has(node)) compute(node.parentNode);
+      const container = findContainer(node.parentNode);
+      if (container) recordedIn.add(container);
+      if (!known.has(node)) compute(container);
       const result = known.get(node) ?? redactPatterns(node.data);
       recorded.set(node, result);
       return result;
     },
     affectedBy(parent): Text[] {
-      return compute(parent).filter(
+      const container = findContainer(parent);
+      // Skips areas where all text is masked, so that a busy page costs little extra.
+      if (!container || !recordedIn.has(container)) return [];
+      return compute(container).filter(
         (text) => recorded.has(text) && recorded.get(text) !== known.get(text),
       );
     },

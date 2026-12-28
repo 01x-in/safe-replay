@@ -211,5 +211,98 @@ describe('dropOldInteractions', () => {
       );
       expect(kept).toContain('moved');
     });
+
+    it('drops the document that an iframe showed before', () => {
+      const page = (id: number, value: string): object => ({
+        type: 0,
+        id,
+        childNodes: [element(id + 1, { title: value }, text(id + 2, value))],
+      });
+      const kept = keep(add(9, page(20, 'OLD')), add(9, page(30, 'current')));
+      expect(kept).not.toContain('OLD');
+      expect(kept).toContain('current');
+    });
+  });
+
+  describe('a choice in a list', () => {
+    const node = (id: number, tagName: string, attributes: object, ...childNodes: object[]) => ({
+      type: 2,
+      id,
+      tagName,
+      attributes,
+      childNodes,
+    });
+    const mutation = (parts: object): object => ({
+      source: 0,
+      adds: [],
+      removes: [],
+      attributes: [],
+      texts: [],
+      ...parts,
+    });
+    const setAttribute = (id: number, attributes: object): object =>
+      mutation({ attributes: [{ id, attributes }] });
+    const choose = (text: string): object => ({ source: 5, id: 2, text, isChecked: false });
+    const snapshot = {
+      type: 2,
+      timestamp: 1,
+      data: {
+        initialOffset: { top: 0, left: 0 },
+        node: node(
+          1,
+          'body',
+          {},
+          node(
+            2,
+            'select',
+            { value: 'a' },
+            node(3, 'optgroup', {}, node(4, 'option', { value: 'a', selected: true })),
+            node(5, 'option', { value: 'b' }),
+            node(6, 'option', {}, { type: 3, id: 7, textContent: 'plain' }),
+          ),
+        ),
+      },
+    } as object as MaskedEvent;
+    const keep = (...changes: object[]): MaskedEvent[] =>
+      dropOldInteractions(
+        [meta(0), snapshot, ...changes.map((data, index) => change(index + 2, data)), meta(60)],
+        50,
+      );
+    const inputs = (events: MaskedEvent[]): unknown[] =>
+      events.flatMap((event) =>
+        event.type === 3 && event.data.source === 5 ? [event.data.text] : [],
+      );
+
+    it('drops earlier marks on options once the user chose another one', () => {
+      const added = mutation({
+        adds: [{ parentId: 3, nextId: null, node: node(8, 'option', { selected: true }) }],
+      });
+      const kept = keep(setAttribute(5, { selected: true }), added, choose('plain'));
+      expect(JSON.stringify(kept)).not.toContain('"selected"');
+      expect(inputs(kept)).toEqual(['plain']);
+      expect(JSON.stringify(keep(choose('plain'), added))).toContain('"selected"');
+    });
+
+    it.each([
+      ['value', 'b', setAttribute(5, { value: 'renamed' })],
+      ['text', 'plain', mutation({ texts: [{ id: 7, value: 'renamed' }] })],
+    ])('keeps the choice when the %s of the option changes later', (_name, old, rename) => {
+      const kept = keep(choose(old), rename);
+      expect(inputs(kept)).toEqual(['renamed']);
+      // It has to be played after the change, or playback cannot find the option.
+      expect(kept.map((event) => event.timestamp)).toEqual([0, 1, 3, 3, 60]);
+      expect(JSON.stringify(kept)).not.toContain(`"${old}"`);
+    });
+
+    it('updates the value of the list itself when nothing was chosen', () => {
+      const kept = JSON.stringify(keep(setAttribute(4, { value: 'renamed' })));
+      expect(kept).not.toContain('"a"');
+      expect(kept).toContain('"selected":true');
+    });
+
+    it('drops a choice whose option was removed', () => {
+      const kept = keep(choose('b'), mutation({ removes: [{ parentId: 2, id: 5 }] }));
+      expect(inputs(kept)).toEqual([]);
+    });
   });
 });
