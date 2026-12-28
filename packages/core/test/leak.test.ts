@@ -208,7 +208,11 @@ describe('PHI leak test in a real browser', () => {
   });
 
   /** Records a small page while `act` uses it, and returns everything that was captured. */
-  async function recordPage(body: string, act: (target: Page) => Promise<void>): Promise<string> {
+  async function recordPage(
+    body: string,
+    act: (target: Page) => Promise<void>,
+    read: 'readMasked' | 'readNow' = 'readMasked',
+  ): Promise<string> {
     const target = await browser.newPage();
     await target.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body }));
     await target.goto(ORIGIN);
@@ -216,7 +220,7 @@ describe('PHI leak test in a real browser', () => {
     await target.evaluate(() => window.harness.startMasked());
     await act(target);
     await target.waitForTimeout(100);
-    const bytes = await target.evaluate(() => window.harness.readMasked());
+    const bytes = await target.evaluate((name) => window.harness[name](), read);
     await target.close();
     return strFromU8(gunzipSync(Uint8Array.from(bytes)));
   }
@@ -345,6 +349,77 @@ describe('PHI leak test in a real browser', () => {
     );
     for (const part of ['03/14/1962', 'May 3', 'A12', '14 March']) expect(text).not.toContain(part);
     expect(text).toContain('Room');
+  });
+
+  it('never records the raw text of a stylesheet inside an allowed element', async () => {
+    const css = (name: string): string =>
+      `.a { background: url("https://phi.test/${name}.png") } .b::after { content: "${name}" }`;
+    const text = await recordPage(
+      `<div id="box" data-phi-allow><style>${css('ZQSTYLETEXT')}</style><p>Shown</p></div>`,
+      async (target) => {
+        await target.evaluate(async (added) => {
+          const style = document.createElement('style');
+          style.textContent = added;
+          document.getElementById('box')?.append(style);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          const node = style.firstChild;
+          if (node) node.nodeValue = added.replaceAll('ZQSTYLEADDED', 'ZQSTYLECHANGED');
+        }, css('ZQSTYLEADDED'));
+      },
+    );
+    expect(canaries(text)).toEqual([]);
+    expect(text).toContain('Shown');
+  });
+
+  it.each([
+    ['for', '<label for="c">Verification code</label><input id="c" class="field" data-phi-allow>'],
+    ['around', '<label>Your PIN <input class="field" data-phi-allow></label>'],
+    ['by id', '<b id="l">Security code</b><input aria-labelledby="l" class="field" data-phi-allow>'],
+  ])('never records an allowed field whose label names a code: %s', async (_name, body) => {
+    const text = await recordPage(`${body}<button>Next</button>`, async (target) => {
+      await target.locator('.field').pressSequentially('482913');
+      await target.getByRole('button').focus();
+    });
+    expect(text).not.toContain('482913');
+  });
+
+  it.each(['readNow', 'readMasked'] as const)(
+    'keeps an editor masked while focus moves inside it (%s)',
+    async (read) => {
+      const text = await recordPage(
+        '<div id="field" contenteditable data-phi-allow><p id="line">x</p><button>Bold</button></div>',
+        async (target) => {
+          await target.locator('#line').click();
+          await target.keyboard.type('zqperson@exam');
+          await target.getByRole('button').focus();
+        },
+        read,
+      );
+      expect(text).not.toContain('zqp');
+    },
+  );
+
+  it('updates unchanged text when the text next to it changes what is redacted', async () => {
+    const text = await recordPage(
+      `<p data-phi-allow><span>zqjane</span><i id="a">@example.org</i></p>
+       <p data-phi-allow><span>zqmary</span><i id="b"> is ready</i></p>
+       <p data-phi-allow><span>zqlucy</span><i id="c">@example.org</i></p>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const set = (id: string, value: string): void => {
+            const node = document.getElementById(id)?.firstChild;
+            if (node) node.nodeValue = value;
+          };
+          set('a', ' is ready');
+          set('b', '@example.org');
+          document.getElementById('c')?.remove();
+        });
+      },
+      'readNow',
+    );
+    const events: { data: { texts?: { value: string }[] } }[] = JSON.parse(text);
+    const changed = events.flatMap((event) => event.data.texts ?? []).map((entry) => entry.value);
+    expect(changed.sort()).toEqual([' is ready', '[redacted]', '[redacted]', 'zqjane', 'zqlucy']);
   });
 
   it('removes tokens from the addresses of stylesheets and fonts', async () => {

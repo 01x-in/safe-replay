@@ -4,8 +4,10 @@ import {
   type eventWithTime,
   IncrementalSource,
   type incrementalData,
+  type mutationData,
   NodeType,
   type serializedNodeWithId,
+  type textMutation,
 } from '@rrweb/types';
 import { isSensitiveInput, isTextField, isTextVisible } from './fields';
 import type { Policy } from './policy';
@@ -16,7 +18,11 @@ declare const masked: unique symbol;
 /** An event that went through `createSanitizer`. The buffer accepts nothing else. */
 export type MaskedEvent = eventWithTime & { readonly [masked]: true };
 
-export type GetNode = (id: number) => Node | null;
+/** The part of rrweb's mirror that links its ids to the page. */
+export interface NodeIds {
+  getNode(id: number): Node | null;
+  getId(node: Node): number;
+}
 
 type AttributeValue = string | number | true | null;
 
@@ -36,8 +42,9 @@ const STATE = new Set(['checked', 'selected']);
 
 export function createSanitizer(
   policy: Policy,
-  getNode: GetNode,
+  ids: NodeIds,
 ): (event: eventWithTime) => MaskedEvent | null {
+  const getNode = (id: number): Node | null => ids.getNode(id);
   const elementOf = (id: number): Element | null => {
     const node = getNode(id);
     return node?.nodeType === 1 ? (node as Element) : null;
@@ -59,6 +66,31 @@ export function createSanitizer(
     // rrweb replaces the text of these on purpose, so the text on the page must not be used.
     const replaced = /^(?:script|noscript|textarea)$/i.test(element?.tagName ?? '');
     return node?.nodeType === 3 && !replaced ? runs.redact(node as Text) : redactPatterns(text);
+  };
+
+  const isStyle = (id: number): boolean =>
+    elementFor(getNode(id)?.parentNode)?.tagName.toLowerCase() === 'style';
+
+  /**
+   * Texts that did not change themselves, but whose neighbour did: "jane" can be shown next to
+   * " is ready", but not next to "@example.org". rrweb does not report these.
+   */
+  const neighbourTexts = (data: mutationData): textMutation[] => {
+    const parents = new Set<Node>();
+    const note = (node: Node | null | undefined): void => {
+      const element = elementFor(node);
+      // Skips masked areas, so that a busy page costs nothing extra.
+      if (!node || !element) return;
+      if (policy.isAllowed(element) || policy.isAllowed(element.parentElement)) parents.add(node);
+    };
+    for (const text of data.texts) note(getNode(text.id)?.parentNode);
+    for (const change of [...data.adds, ...data.removes]) note(getNode(change.parentId));
+    const reported = new Set(data.texts.map((text) => text.id));
+    return [...parents]
+      .flatMap((parent) => runs.affectedBy(parent))
+      .filter((node) => isTextVisible(policy, elementFor(node.parentNode)))
+      .map((node) => ({ id: ids.getId(node), value: node.data }))
+      .filter((text) => text.id > 0 && !reported.has(text.id));
   };
 
   /** rrweb still reports changes inside a blocked element when they happen in its shadow root. */
@@ -117,7 +149,7 @@ export function createSanitizer(
       case NodeType.Text:
         return {
           ...input,
-          textContent: input.isStyle
+          textContent: input.isStyle || isStyle(input.id)
             ? sanitizeCss(input.textContent)
             : pageText(input.id, input.textContent),
         };
@@ -151,21 +183,32 @@ export function createSanitizer(
 
   const incremental = (data: incrementalData): incrementalData | null => {
     switch (data.source) {
-      case IncrementalSource.Mutation:
+      case IncrementalSource.Mutation: {
+        const adds = data.adds.filter(
+          (add) => !policy.isBlocked(elementFor(getNode(add.parentId))),
+        );
+        const added = new Set<number>();
+        const note = (input: serializedNodeWithId): void => {
+          added.add(input.id);
+          if ('childNodes' in input) input.childNodes.forEach(note);
+        };
+        for (const add of adds) note(add.node);
+        const texts = [
+          ...data.texts,
+          ...neighbourTexts(data).filter((text) => !added.has(text.id)),
+        ].filter((text) => !insideBlocked(text.id));
         return {
           ...data,
-          adds: data.adds
-            .filter((add) => !policy.isBlocked(elementFor(getNode(add.parentId))))
-            .map((add) => ({ ...add, node: node(add.node) })),
+          adds: adds.map((add) => ({ ...add, node: node(add.node) })),
           attributes: data.attributes
             .filter((change) => !insideBlocked(change.id))
             .map(attributeChange),
-          texts: data.texts.filter((text) => !insideBlocked(text.id)).map((text) =>
-            getNode(text.id)?.parentElement?.tagName === 'STYLE'
-              ? { ...text, value: sanitizeCss(text.value ?? '') }
-              : { ...text, value: text.value === null ? null : pageText(text.id, text.value) },
-          ),
+          texts: texts.map(({ id, value }) => {
+            if (value === null) return { id, value };
+            return { id, value: isStyle(id) ? sanitizeCss(value) : pageText(id, value) };
+          }),
         };
+      }
       case IncrementalSource.Input: {
         if (policy.isBlocked(elementOf(data.id))) return null;
         return isTextVisible(policy, elementOf(data.id))

@@ -1,4 +1,10 @@
-import { EventType, IncrementalSource } from '@rrweb/types';
+import {
+  EventType,
+  IncrementalSource,
+  type mutationData,
+  NodeType,
+  type serializedNodeWithId,
+} from '@rrweb/types';
 import type { MaskedEvent } from './sanitize';
 
 /**
@@ -40,32 +46,98 @@ const INTERACTIONS = new Set<IncrementalSource>([
   IncrementalSource.Selection,
 ]);
 
+const CONTENT = ['value', 'checked', 'selected', 'title', 'alt', 'placeholder', 'aria-label', 'label'];
+
+/**
+ * Walks back in time and removes what a later change replaced, so that only the state at the start
+ * of the window remains. Returns copies, because the buffer keeps the originals.
+ */
+class LatestState {
+  private readonly seen = new Set<string>();
+
+  /** True the first time, which is the latest because this walks back in time. */
+  isLatest(key: string): boolean {
+    if (this.seen.has(key)) return false;
+    this.seen.add(key);
+    return true;
+  }
+
+  field(id: number): boolean {
+    this.seen.add(`attribute:${id}:value`).add(`attribute:${id}:checked`);
+    return this.isLatest(`field:${id}`);
+  }
+
+  mutation(data: mutationData): mutationData {
+    // In the order opposite to playback, which removes, then adds, then changes nodes.
+    const texts = data.texts.filter((text) => this.isLatest(`text:${text.id}`));
+    const attributes = data.attributes.map((change) => ({
+      ...change,
+      attributes: Object.fromEntries(
+        Object.entries(change.attributes).filter(([name, value]) => {
+          const key = `attribute:${change.id}:${name}`;
+          // A style object holds only the properties that changed, so it replaces nothing.
+          if (value !== null && typeof value === 'object') return !this.seen.has(key);
+          return this.isLatest(key);
+        }),
+      ),
+    }));
+    const adds = [...data.adds]
+      .reverse()
+      .map((add) => ({ ...add, node: this.node(add.node) }))
+      .reverse();
+    for (const { id } of data.removes) this.seen.add(`removed:${id}`);
+    return { ...data, texts, attributes, adds };
+  }
+
+  node(input: serializedNodeWithId, gone = false, unselected = false): serializedNodeWithId {
+    const removed = gone || this.seen.has(`removed:${input.id}`);
+    switch (input.type) {
+      case NodeType.Text: {
+        const latest = this.isLatest(`text:${input.id}`);
+        return latest && !removed ? input : { ...input, textContent: '' };
+      }
+      case NodeType.Element: {
+        const chosenLater = unselected || this.seen.has(`field:${input.id}`);
+        const attributes = Object.fromEntries(
+          Object.entries(input.attributes).filter(([name]) => {
+            if (removed && CONTENT.includes(name)) return false;
+            if (chosenLater && name === 'selected') return false;
+            return this.isLatest(`attribute:${input.id}:${name}`);
+          }),
+        );
+        const childNodes = input.childNodes.map((child) => this.node(child, removed, chosenLater));
+        return { ...input, attributes, childNodes };
+      }
+      case NodeType.Document:
+        return { ...input, childNodes: input.childNodes.map((child) => this.node(child, removed)) };
+      default:
+        return input;
+    }
+  }
+}
+
 /**
  * Playback has to start at a snapshot that is older than the window. Of everything before `start`,
- * this keeps only what rebuilds the page: no pointer activity, and only the last value of each
- * field, scroll position and text.
+ * this keeps only what rebuilds the page: no pointer activity, and no values or texts that were
+ * replaced or removed before the window began.
  */
 export function dropOldInteractions(events: MaskedEvent[], start: number): MaskedEvent[] {
-  const seen = new Set<string>();
-  const isLatest = (key: string): boolean => {
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  };
+  const state = new LatestState();
   const kept: MaskedEvent[] = [];
   for (const event of [...events].reverse()) {
-    if (event.timestamp >= start || event.type !== EventType.IncrementalSnapshot) {
+    if (event.timestamp >= start) {
       kept.push(event);
-      continue;
-    }
-    const { data } = event;
-    if (INTERACTIONS.has(data.source)) continue;
-    if (data.source === IncrementalSource.Input || data.source === IncrementalSource.Scroll) {
-      if (isLatest(`${data.source}:${data.id}`)) kept.push(event);
-    } else if (data.source === IncrementalSource.Mutation) {
-      const texts = data.texts.filter((text) => isLatest(`text:${text.id}`));
-      kept.push({ ...event, data: { ...data, texts } });
-    } else {
+    } else if (event.type === EventType.FullSnapshot) {
+      kept.push({ ...event, data: { ...event.data, node: state.node(event.data.node) } });
+    } else if (event.type !== EventType.IncrementalSnapshot) {
+      kept.push(event);
+    } else if (event.data.source === IncrementalSource.Input) {
+      if (state.field(event.data.id)) kept.push(event);
+    } else if (event.data.source === IncrementalSource.Scroll) {
+      if (state.isLatest(`scroll:${event.data.id}`)) kept.push(event);
+    } else if (event.data.source === IncrementalSource.Mutation) {
+      kept.push({ ...event, data: { ...state.mutation(event.data), source: event.data.source } });
+    } else if (!INTERACTIONS.has(event.data.source)) {
       kept.push(event);
     }
   }

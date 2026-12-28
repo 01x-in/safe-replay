@@ -52,27 +52,33 @@ function mergeRanges(ranges: Range[]): Range[] {
 /** Redacts texts that read as one, so an identifier split between them is found too. */
 export function redactPieces(pieces: readonly string[]): string[] {
   const joined = pieces.join('');
-  const found = pieces.length > 1 ? findIdentifiers(joined, 0) : [];
-  if (pieces.length > 1) found.push(...findIdentifiers(joined, 0, UNBOUNDED));
+  let found: Range[] = [];
+  if (pieces.length > 1) {
+    found = findIdentifiers(joined, 0).concat(findIdentifiers(joined, 0, UNBOUNDED));
+  }
   let offset = 0;
   for (const piece of pieces) {
-    found.push(...findIdentifiers(piece, offset));
+    for (const range of findIdentifiers(piece, offset)) found.push(range);
     offset += piece.length;
   }
   const ranges = mergeRanges(found);
   if (ranges.length === 0) return [...pieces];
   offset = 0;
+  let next = 0;
   return pieces.map((piece) => {
     const from = offset;
     offset += piece.length;
     let result = '';
     let done = 0;
-    for (const range of ranges) {
-      const start = Math.max(range.start - from, 0);
+    for (let range = ranges[next]; range && range.start < offset; range = ranges[next]) {
       const end = Math.min(range.end - from, piece.length);
-      if (end <= start) continue;
-      result += piece.slice(done, start) + REDACTED;
-      done = end;
+      if (end > done) {
+        result += piece.slice(done, Math.max(range.start - from, 0)) + REDACTED;
+        done = end;
+      }
+      // A range that continues in the next piece is still needed there.
+      if (range.end > offset) break;
+      next += 1;
     }
     return result + piece.slice(done);
   });

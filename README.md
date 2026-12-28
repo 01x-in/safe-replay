@@ -33,7 +33,7 @@ from your own button, pass `hideButton: true` and call `open()` on the result. S
 
 The 30 seconds are saved when the form opens. Neither the button nor the form is recorded. To rebuild
 the page as it was, the file also holds an older snapshot and the masked page changes since then. Older clicks
-and pointer movement are left out, and only the last value of each field is kept.
+and pointer movement are left out, and so are values and texts that were replaced before then.
 
 ## Backend
 

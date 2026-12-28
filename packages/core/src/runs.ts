@@ -32,6 +32,8 @@ function collectRuns(container: Node): Text[][] {
 
 export interface RunRedactor {
   redact(node: Text): string;
+  /** Texts recorded earlier that must now be recorded differently, because of a change in `parent`. */
+  affectedBy(parent: Node): Text[];
   /** Call before each event, because the page may have changed. */
   reset(): void;
 }
@@ -39,22 +41,40 @@ export interface RunRedactor {
 /** Redacts text nodes, including identifiers that continue in the elements next to them. */
 export function createRunRedactor(): RunRedactor {
   let known = new Map<Text, string>();
+  let containers = new Set<Node>();
+  const recorded = new WeakMap<Text, string>();
+
+  /** Redacts everything that can share a line with the children of `parent`. */
+  const compute = (parent: Node | null): Text[] => {
+    let container = parent;
+    while (isElement(container) && container.parentNode && isInline(container)) {
+      container = container.parentNode;
+    }
+    if (!container || containers.has(container)) return [];
+    containers.add(container);
+    const runs = collectRuns(container);
+    for (const run of runs) {
+      const pieces = redactPieces(run.map((text) => text.data));
+      for (const [index, text] of run.entries()) known.set(text, pieces[index] ?? '');
+    }
+    return runs.flat();
+  };
+
   return {
     reset(): void {
       known = new Map();
+      containers = new Set();
     },
     redact(node): string {
-      if (!known.has(node)) {
-        let container = node.parentNode;
-        while (isElement(container) && container.parentNode && isInline(container)) {
-          container = container.parentNode;
-        }
-        for (const run of container ? collectRuns(container) : []) {
-          const pieces = redactPieces(run.map((text) => text.data));
-          for (const [index, text] of run.entries()) known.set(text, pieces[index] ?? '');
-        }
-      }
-      return known.get(node) ?? redactPatterns(node.data);
+      if (!known.has(node)) compute(node.parentNode);
+      const result = known.get(node) ?? redactPatterns(node.data);
+      recorded.set(node, result);
+      return result;
+    },
+    affectedBy(parent): Text[] {
+      return compute(parent).filter(
+        (text) => recorded.has(text) && recorded.get(text) !== known.get(text),
+      );
     },
   };
 }

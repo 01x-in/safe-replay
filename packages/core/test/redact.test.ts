@@ -46,6 +46,13 @@ describe('redactPieces', () => {
     for (const part of hidden) expect(result.join('|')).not.toContain(part);
   });
 
+  it('stays fast on a long text with many identifiers', () => {
+    const pieces = Array.from({ length: 60_000 }, () => 'on 05/03/2026 ');
+    const started = performance.now();
+    expect(redactPieces(pieces)[59_999]).toBe('on [redacted] ');
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
   it('leaves ordinary text alone', () => {
     const pieces = ['Take ', '2', ' tablets, ', '20 mg', ' each'];
     expect(redactPieces(pieces)).toEqual(pieces);

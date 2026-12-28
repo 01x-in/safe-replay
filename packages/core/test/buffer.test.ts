@@ -66,4 +66,59 @@ describe('dropOldInteractions', () => {
     expect(JSON.stringify(kept)).not.toContain('"old"');
     expect(JSON.stringify(kept)).toContain('"other"');
   });
+
+  it('removes values and texts that were replaced before the window', () => {
+    const text = (id: number, textContent: string): object => ({ type: 3, id, textContent });
+    const element = (id: number, tagName: string, attributes: object, ...childNodes: object[]) => ({
+      type: 2,
+      id,
+      tagName,
+      attributes,
+      childNodes,
+    });
+    const mutation = (parts: object): object => ({
+      source: 0,
+      adds: [],
+      removes: [],
+      attributes: [],
+      texts: [],
+      ...parts,
+    });
+    const snapshot = {
+      type: 2,
+      timestamp: 1,
+      data: {
+        initialOffset: { top: 0, left: 0 },
+        node: element(
+          1,
+          'body',
+          {},
+          element(2, 'input', { class: 'kept', value: 'OLD typed' }),
+          element(3, 'p', { title: 'OLD title' }, text(4, 'OLD text')),
+          element(5, 'p', {}, text(6, 'OLD removed')),
+          element(7, 'select', { value: 'OLD' }, element(8, 'option', { selected: true })),
+          element(9, 'input', { value: 'untouched' }),
+        ),
+      },
+    } as object as MaskedEvent;
+    const events = [
+      meta(0),
+      snapshot,
+      change(2, mutation({ attributes: [{ id: 2, attributes: { value: 'OLD attribute' } }] })),
+      change(3, { source: 5, id: 2, text: 'new', isChecked: false }),
+      change(4, { source: 5, id: 7, text: 'new', isChecked: false }),
+      change(5, mutation({ texts: [{ id: 4, value: 'new text' }] })),
+      change(6, mutation({ attributes: [{ id: 3, attributes: { title: 'new title' } }] })),
+      change(7, mutation({ removes: [{ parentId: 1, id: 5 }] })),
+      change(20, { source: 1, positions: [] }),
+    ];
+    const before = JSON.stringify(events);
+    const kept = JSON.stringify(dropOldInteractions(events, 10));
+    expect(kept).not.toMatch(/OLD|"selected"/);
+    for (const part of ['untouched', 'kept', 'new text', 'new title', '"text":"new"']) {
+      expect(kept).toContain(part);
+    }
+    // The buffer keeps using these events, for example for a second report.
+    expect(JSON.stringify(events)).toBe(before);
+  });
 });

@@ -8,9 +8,19 @@ const SECRET_NAME =
   /(?:^|[^a-z])(?:otp|totp|mfa|2[^a-z]?fa|pin|cvv|cvc|csc|ssn|pass[^a-z]?(?:code|word)|passwd|pwd|one[^a-z]?time|(?:security|verification|auth|access|login|sms)[^a-z]?code|card[^a-z]?(?:number|no))(?:[^a-z]|$)/i;
 const NAMING = ['name', 'id', 'placeholder', 'aria-label'];
 
-function hasSecretName(element: Element): boolean {
-  return NAMING.some((name) => {
-    const value = element.getAttribute(name) ?? '';
+/** The text of `<label>` elements and of the elements that `aria-labelledby` points to. */
+function labelTexts(element: HTMLInputElement | HTMLTextAreaElement): string[] {
+  const root = element.getRootNode();
+  const scope = 'getElementById' in root ? (root as Document | ShadowRoot) : null;
+  const ids = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
+  return [...(element.labels ?? []), ...ids.map((id) => scope?.getElementById(id))].map(
+    (label) => label?.textContent ?? '',
+  );
+}
+
+function hasSecretName(element: HTMLInputElement | HTMLTextAreaElement): boolean {
+  const names = NAMING.map((name) => element.getAttribute(name) ?? '');
+  return [...names, ...labelTexts(element)].some((value) => {
     // Splits names into words: "userPIN" and "OTPCode" become "user-PIN" and "OTP-Code".
     const words = value
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
@@ -44,24 +54,56 @@ export function isTextField(element: Element): element is HTMLInputElement | HTM
 
 const committed = new WeakMap<Element, string>();
 
+/** The outermost rich-text editor that contains the element, or is the element. */
+function editorAround(element: Element): Element | null {
+  let editor: Element | null = null;
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if ('isContentEditable' in node && node.isContentEditable === true) editor = node;
+  }
+  return editor;
+}
+
+export interface FieldWatcher {
+  /** Reports the editors that the user has left. Call before reading the recording. */
+  settle(): void;
+  stop(): void;
+}
+
 /**
  * Notes the value of a field when the user finishes it. Must start before rrweb listens.
  * `onEditorLeft` gets each rich-text editor the user leaves, because rrweb reports nothing then.
  */
-export function watchCommittedValues(onEditorLeft: (editor: Element) => void): () => void {
+export function watchCommittedValues(onEditorLeft: (editor: Element) => void): FieldWatcher {
+  const leaving = new Set<Element>();
+  const settle = (): void => {
+    const editors = [...leaving];
+    leaving.clear();
+    for (const editor of editors) if (!isBeingTyped(editor)) onEditorLeft(editor);
+  };
   const onChange = (event: Event): void => {
     const target = event.composedPath()[0];
     if (target instanceof Element && isTextField(target)) committed.set(target, target.value);
   };
   const onFocusOut = (event: Event): void => {
     const target = event.composedPath()[0];
-    if (target instanceof HTMLElement && target.isContentEditable) onEditorLeft(target);
+    const editor = target instanceof Element ? editorAround(target) : null;
+    if (!editor) return;
+    // Focus may be moving to a button inside the editor. Browsers do not always say so, so this
+    // looks again once focus has settled: at the next `focusin`, or soon if nothing gets focus.
+    leaving.add(editor);
+    setTimeout(settle);
   };
   window.addEventListener('change', onChange, true);
   window.addEventListener('focusout', onFocusOut, true);
-  return () => {
-    window.removeEventListener('change', onChange, true);
-    window.removeEventListener('focusout', onFocusOut, true);
+  window.addEventListener('focusin', settle, true);
+  return {
+    settle,
+    stop(): void {
+      leaving.clear();
+      window.removeEventListener('change', onChange, true);
+      window.removeEventListener('focusout', onFocusOut, true);
+      window.removeEventListener('focusin', settle, true);
+    },
   };
 }
 
@@ -76,9 +118,7 @@ function isBeingTyped(element: Element): boolean {
     'host' in root ? (root as ShadowRoot).activeElement : element.ownerDocument.activeElement;
   if (!active) return false;
   if (isTextField(active)) return active === element && committed.get(active) !== active.value;
-  return (
-    'isContentEditable' in active && active.isContentEditable === true && active.contains(element)
-  );
+  return editorAround(active)?.contains(element) ?? false;
 }
 
 /** Whether text on the page, or the value of a field, may be recorded after redaction. */
