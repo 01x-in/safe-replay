@@ -66,7 +66,7 @@ describe('reports without a login check', () => {
     const handle = app(env);
     await handle(send());
     const id = (await store.list())[0]?.id;
-    for (const path of ['/', `/replays/${id}`]) {
+    for (const path of ['/replays/', `/replays/${id}`]) {
       expect((await handle(new Request(`http://server${path}`))).status).toBe(401);
     }
   });
@@ -74,8 +74,12 @@ describe('reports without a login check', () => {
   it('accepts only so many a minute, then recovers', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000 });
     const handle = app({ ...env, REPORTS_PER_MINUTE: '2' });
-    // Refused websites must not use up the limit.
-    for (let i = 0; i < 5; i++) await handle(send('https://evil.test'));
+    // Refused websites and empty requests must not use up the limit.
+    for (let i = 0; i < 5; i++) {
+      await handle(send('https://evil.test'));
+      const empty = new Request('http://server/report', { method: 'POST', headers: { origin } });
+      expect((await handle(empty)).status).toBe(400);
+    }
     expect((await handle(send())).status).toBe(201);
     expect((await handle(send())).status).toBe(201);
     const refused = await handle(send());
@@ -94,6 +98,26 @@ describe('reports without a login check', () => {
   });
 });
 
+it('handles only so many uploads at once, then accepts again', async () => {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const slow: Store = {
+    ...store,
+    async save(...args) {
+      await held;
+      return store.save(...args);
+    },
+  };
+  const handle = app(env, slow);
+  const first = Array.from({ length: 10 }, () => handle(send()));
+  expect((await handle(send())).status).toBe(503);
+  release();
+  for (const response of await Promise.all(first)) expect(response.status).toBe(201);
+  expect((await handle(send())).status).toBe(201);
+});
+
 describe('storage limit', () => {
   const page = new Uint8Array(600);
 
@@ -110,7 +134,9 @@ describe('storage limit', () => {
 
   it('holds when many reports arrive at once, and a refused one does not block the next', async () => {
     const small = await folderStore(folder, 1_500);
-    const saves = await Promise.allSettled(Array.from({ length: 8 }, () => small.save(details, page)));
+    const saves = await Promise.allSettled(
+      Array.from({ length: 8 }, () => small.save(details, page)),
+    );
     expect(saves.filter(({ status }) => status === 'fulfilled')).toHaveLength(2);
     const [first] = await small.list();
     await small.remove(first?.id ?? '');
@@ -132,7 +158,7 @@ describe('storage limit', () => {
 describe('shared login', () => {
   const visit = (settings: Record<string, string>, user: string, secret: string) =>
     app(settings)(
-      new Request('http://server/', {
+      new Request('http://server/replays/', {
         headers: { authorization: `Basic ${btoa(`${user}:${secret}`)}` },
       }),
     );
@@ -149,6 +175,9 @@ describe('shared login', () => {
 describe('settings', () => {
   const checked = { ...env, REPORT_AUTH_URL: 'http://api.test/me' };
   const wrong: [Record<string, string>, string][] = [
+    [{ ...env, REPORT_AUTH_URL: ' ' }, 'REPORT_AUTH_URL is empty'],
+    [{ ...env, LINK_ONLY: '' }, 'LINK_ONLY is empty'],
+    [{ ...env, PUBLIC_URL: 'http://replays.test' }, 'PUBLIC_URL must start with https://'],
     [{ ...env, REPORTS_PER_MINUTE: '0' }, 'REPORTS_PER_MINUTE'],
     [{ ...checked, REPORTS_PER_MINUTE: '5' }, 'REPORTS_PER_MINUTE'],
     [{ ...env, MAX_STORAGE_MB: 'big' }, 'MAX_STORAGE_MB'],

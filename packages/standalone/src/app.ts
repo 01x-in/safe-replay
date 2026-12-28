@@ -1,5 +1,6 @@
 import {
   type Destination,
+  type ReplayLink,
   createReportHandler,
   github,
   linear,
@@ -19,36 +20,52 @@ function problem(status: number, title: string, detail: string): Response {
   });
 }
 
+const SERVICE_TIMEOUT_MS = 30_000;
+/** Each upload is kept in memory until it is saved, so only so many may run at once. */
+const MAX_UPLOADS = 10;
+
+function retryLater(status: number, title: string, seconds: number): Response {
+  const response = problem(status, title, 'Try again in a moment.');
+  response.headers.set('retry-after', String(seconds));
+  return response;
+}
+
 /** The whole server as one function, without a port, so it can be tested directly. */
 export function createApp(
   settings: Settings,
-  { fetch: send, log, store }: { fetch: Send; log: Log; store?: Store },
+  { fetch: outside, log, store }: { fetch: Send; log: Log; store?: Store },
 ): (request: Request) => Promise<Response> {
   const { viewer } = settings;
+  const send: Send = (url, init) =>
+    outside(url, { signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS), ...init });
   const found: Destination[] = [];
   if (settings.linear) {
     found.push(linear({ ...settings.linear, fetch: send }));
   }
   if (settings.slack) found.push(slack({ ...settings.slack, fetch: send }));
   if (settings.github) found.push(github({ ...settings.github, fetch: send }));
-  if (found.length === 0 && store) {
-    // No tracker: the list on this server is where reports go, so an unsaved one is a failure.
+  if (store) {
+    // The list on this server counts too: a saved report must not be sent again if Linear is down.
+    const saved = async ({ watchUrl }: Partial<ReplayLink>): Promise<object> => {
+      if (!watchUrl) throw new Error('The replay was not saved');
+      return {};
+    };
     found.push({
       name: 'files',
-      async deliver(_report, replay) {
-        if (!replay.watchUrl) throw new Error('The replay was not saved');
-        return {};
-      },
+      deliver: (_report, replay) => saved(replay),
+      deliverLink: (_report, link) => saved(link),
     });
   }
   const [first, ...others] = found;
   if (!first) throw new Error('No destination is set up');
 
   const { reports } = settings;
-  const withinLimit = 'perMinute' in reports ? limitPerMinute(reports.perMinute) : () => true;
+  const limit = 'perMinute' in reports ? limitPerMinute(reports.perMinute) : null;
+  let uploads = 0;
   const report = createReportHandler({
     destinations: [first, ...others],
-    authorize: 'authUrl' in reports ? askBackend(reports.authUrl, send, log) : () => true,
+    authorize:
+      'authUrl' in reports ? askBackend('REPORT_AUTH_URL', reports.authUrl, send, log) : () => true,
     renderReplay: replayToHtml,
     ...(store && viewer
       ? {
@@ -62,8 +79,23 @@ export function createApp(
   const mayWatch = viewer
     ? 'password' in viewer.access
       ? askPassword(viewer.access.password, viewer.access.user)
-      : askBackend(viewer.access.authUrl, send, log)
+      : askBackend('VIEWER_AUTH_URL', viewer.access.authUrl, send, log)
     : () => false;
+  async function accept(request: Request): Promise<Response> {
+    if (request.method !== 'POST') return report(request);
+    if (limit?.isReached()) return retryLater(429, 'Too many reports', 60);
+    if (uploads >= MAX_UPLOADS) return retryLater(503, 'Too busy', 10);
+    uploads += 1;
+    try {
+      const response = await report(request);
+      // Only accepted reports count, so broken requests cannot use up the limit.
+      if (response.ok) limit?.count();
+      return response;
+    } finally {
+      uploads -= 1;
+    }
+  }
+
   async function receive(request: Request): Promise<Response> {
     // Browsers always send this for a POST, so other websites cannot use a visitor's login here.
     const origin = request.headers.get('origin');
@@ -82,11 +114,7 @@ export function createApp(
         },
       });
     }
-    const response =
-      request.method === 'POST' && !withinLimit()
-        ? problem(429, 'Too many reports', 'Try again in a minute.')
-        : await report(request);
-    if (response.status === 429) response.headers.set('retry-after', '60');
+    const response = await accept(request);
     for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
     return response;
   }
@@ -94,9 +122,15 @@ export function createApp(
   /** The list, the player and the delete button. Null if the address is none of them. */
   async function browse(request: Request, pathname: string): Promise<Response | null> {
     if (!store || !viewer) return null;
+    const list = `${viewer.publicUrl}/replays/`;
+    if (request.method === 'GET' && /^\/(replays)?$/.test(pathname)) {
+      // Browsers send a password to every address next to the one that asked for it. The list is
+      // therefore below /replays/, so other apps on the same address never receive it.
+      return new Response(null, { status: 302, headers: { location: list } });
+    }
     const [, id, action] = /^\/replays\/([^/]+)(\/delete)?$/.exec(pathname) ?? [];
     const method = action ? 'POST' : 'GET';
-    if ((pathname !== '/' && !id) || request.method !== method) return null;
+    if ((pathname !== '/replays/' && !id) || request.method !== method) return null;
 
     const allowed = await mayWatch(request);
     if (allowed instanceof Response) return allowed;
@@ -109,7 +143,7 @@ export function createApp(
         return problem(403, 'Forbidden', 'Delete replays from the list on this server.');
       }
       await store.remove(id);
-      return new Response(null, { status: 303, headers: { location: `${viewer.publicUrl}/` } });
+      return new Response(null, { status: 303, headers: { location: list } });
     }
     const file = await store.open(id);
     if (!file) return problem(404, 'Replay not found', 'It may have been deleted.');

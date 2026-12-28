@@ -1,10 +1,22 @@
 import { randomBytes } from 'node:crypto';
-import { access, constants, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  access,
+  constants,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Report } from '@safe-replay/server';
 import * as z from 'zod/mini';
 
 const ID = /^[0-9a-f]{32}$/;
+const DRAFT = /^\.new-[0-9a-f]{32}$/;
+const BATCH = 32;
 const EntrySchema = z.object({
   title: z.string(),
   description: z.string(),
@@ -27,50 +39,82 @@ export interface Store {
 }
 
 const isMissing = (error: unknown): boolean =>
-  error instanceof Error && 'code' in error && error.code === 'ENOENT';
+  error instanceof Error &&
+  'code' in error &&
+  (error.code === 'ENOENT' || error.code === 'ENOTDIR');
 
-/** One folder per replay, readable only by this server's user. */
+/** Opens a few files at a time, because a process may only have so many open. */
+async function inBatches<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += BATCH) {
+    results.push(...(await Promise.all(items.slice(start, start + BATCH).map(work))));
+  }
+  return results;
+}
+
+/** One folder per replay, readable only by this server's user. Only one server may use it. */
 export async function folderStore(folder: string, maxBytes = Infinity): Promise<Store> {
   try {
     await mkdir(folder, { recursive: true, mode: 0o700 });
-    await readdir(folder);
     await access(folder, constants.W_OK);
+    // Left behind if the server was stopped while saving. They would never be listed or deleted.
+    const drafts = (await readdir(folder)).filter((name) => DRAFT.test(name));
+    await inBatches(drafts, (name) => rm(join(folder, name), { recursive: true, force: true }));
   } catch (error) {
     throw new Error(`Settings:\n- DATA_DIR ${folder} cannot be written to`, { cause: error });
   }
 
+  const savedIds = async (): Promise<string[]> =>
+    (await readdir(folder)).filter((name) => ID.test(name));
+
   async function read(id: string): Promise<Saved | null> {
+    let text: string;
     try {
-      const entry = JSON.parse(await readFile(join(folder, id, 'report.json'), 'utf8'));
-      return { id, ...EntrySchema.parse(entry) };
+      text = await readFile(join(folder, id, 'report.json'), 'utf8');
+    } catch (error) {
+      if (isMissing(error)) return null; // Deleted a moment ago.
+      throw error;
+    }
+    try {
+      return { id, ...EntrySchema.parse(JSON.parse(text)) };
     } catch {
-      return null; // Deleted a moment ago, or damaged. One bad entry must not hide the others.
+      return null; // Damaged. One bad entry must not hide the others.
     }
   }
 
-  async function usedBytes(): Promise<number> {
-    const entries = await readdir(folder, { recursive: true, withFileTypes: true });
-    const sizes = entries
-      .filter((entry) => entry.isFile())
-      .map(async ({ parentPath, name }) => {
-        try {
-          return (await stat(join(parentPath, name))).size;
-        } catch {
-          return 0; // Deleted a moment ago.
-        }
-      });
-    return (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0);
+  async function sizeOf(path: string): Promise<number> {
+    try {
+      return (await stat(path)).size;
+    } catch (error) {
+      if (isMissing(error)) return 0;
+      throw error;
+    }
+  }
+
+  async function measure(): Promise<number> {
+    const paths = (await savedIds()).flatMap((id) => [
+      join(folder, id, 'replay.html'),
+      join(folder, id, 'report.json'),
+    ]);
+    return (await inBatches(paths, sizeOf)).reduce((sum, size) => sum + size, 0);
+  }
+
+  // Remembered, so that not every save has to look at every file. Unknown after a deletion.
+  let usedBytes: number | undefined;
+
+  async function makeSureItFits(size: number): Promise<void> {
+    usedBytes ??= await measure();
+    if (usedBytes + size > maxBytes) usedBytes = await measure();
+    if (usedBytes + size > maxBytes) {
+      throw new Error('Storage is full. Delete replays, or raise MAX_STORAGE_MB');
+    }
   }
 
   async function write(report: Report, html: Uint8Array, savedAt: number): Promise<string> {
     const { title, description, route } = report;
     const entry = Buffer.from(JSON.stringify({ title, description, route, savedAt }));
-    if (
-      maxBytes < Infinity &&
-      (await usedBytes()) + html.byteLength + entry.byteLength > maxBytes
-    ) {
-      throw new Error('Storage is full. Delete replays, or raise MAX_STORAGE_MB');
-    }
+    const size = html.byteLength + entry.byteLength;
+    if (maxBytes < Infinity) await makeSureItFits(size);
     const id = randomBytes(16).toString('hex');
     const draft = join(folder, `.new-${id}`);
     await mkdir(draft, { mode: 0o700 });
@@ -79,6 +123,7 @@ export async function folderStore(folder: string, maxBytes = Infinity): Promise<
       await writeFile(join(draft, 'report.json'), entry, { mode: 0o600 });
       // Renamed last, so a replay is never listed half-written.
       await rename(draft, join(folder, id));
+      if (usedBytes !== undefined) usedBytes += size;
     } catch (error) {
       await rm(draft, { recursive: true, force: true });
       throw error;
@@ -89,14 +134,14 @@ export async function folderStore(folder: string, maxBytes = Infinity): Promise<
   let lastSave: Promise<unknown> = Promise.resolve();
   const store: Store = {
     save(report, html, savedAt = Date.now()) {
+      if (maxBytes === Infinity) return write(report, html, savedAt);
       // One at a time, so reports that arrive together cannot all pass the storage check.
       const saved = lastSave.then(() => write(report, html, savedAt));
       lastSave = saved.catch(() => undefined);
       return saved;
     },
     async list() {
-      const ids = (await readdir(folder)).filter((name) => ID.test(name));
-      const saved = (await Promise.all(ids.map(read))).filter((entry) => entry !== null);
+      const saved = (await inBatches(await savedIds(), read)).filter((entry) => entry !== null);
       return saved.sort((a, b) => b.savedAt - a.savedAt);
     },
     async open(id) {
@@ -109,7 +154,9 @@ export async function folderStore(folder: string, maxBytes = Infinity): Promise<
       }
     },
     async remove(id) {
-      if (ID.test(id)) await rm(join(folder, id), { recursive: true, force: true });
+      if (!ID.test(id)) return;
+      await rm(join(folder, id), { recursive: true, force: true });
+      usedBytes = undefined;
     },
     async removeOlderThan(time) {
       const old = (await store.list()).filter(({ savedAt }) => savedAt < time);

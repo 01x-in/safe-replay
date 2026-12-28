@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { type IncomingMessage, type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { type Attachment, type Destination, createReportHandler, github, linear, slack } from '@safe-replay/server';
+import { type Destination, createReportHandler, github, linear, slack } from '@safe-replay/server';
 import { replayToHtml } from '@safe-replay/viewer';
 import { build } from 'esbuild';
 
@@ -114,7 +114,7 @@ function logDelivery(destination: Destination): Destination {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const saveToDisk: Destination = {
     name: 'disk',
-    async deliver(_report, replay: Attachment) {
+    async deliver(_report, replay) {
       const file = here(`./reports/${Date.now()}-${replay.filename}`);
       await mkdir(here('./reports'), { recursive: true });
       await writeFile(file, replay.bytes);

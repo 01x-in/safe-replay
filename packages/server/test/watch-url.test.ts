@@ -11,7 +11,8 @@ import {
   slack,
 } from '../src/index';
 
-const watchUrl = 'https://replays.test/replays/abc';
+const address = 'https://replays.test/replays/a(b)|c>';
+const watchUrl = 'https://replays.test/replays/a%28b%29%7Cc%3E';
 const report: Report = {
   title: 'Save fails',
   description: '',
@@ -24,7 +25,7 @@ const replay: Attachment = {
   filename: 'replay.html',
   contentType: 'text/html',
   bytes: new Uint8Array([1]),
-  watchUrl,
+  watchUrl: address,
 };
 
 function send(options: Partial<HandlerOptions>): Promise<Response> {
@@ -51,7 +52,7 @@ describe('saveReplay', () => {
       destinations: [
         {
           name: 'test',
-          async deliver(_report, file: Attachment) {
+          async deliver(_report, file) {
             received.push(file);
             return {};
           },
@@ -72,7 +73,7 @@ describe('saveReplay', () => {
       destinations: [
         {
           name: 'test',
-          async deliver(_report, file: Attachment) {
+          async deliver(_report, file) {
             received = file;
             return {};
           },
@@ -84,6 +85,18 @@ describe('saveReplay', () => {
     expect(received?.watchUrl).toBeUndefined();
     expect(errors).toEqual(['saveReplay']);
   });
+});
+
+it('sends the report when saveReplay fails before it returns a promise', async () => {
+  const errors: string[] = [];
+  const response = await send({
+    saveReplay: () => {
+      throw new Error('not configured');
+    },
+    onError: (name) => errors.push(name),
+  });
+  expect(response.status).toBe(201);
+  expect(errors).toEqual(['saveReplay']);
 });
 
 describe('the Watch replay link', () => {
@@ -101,7 +114,11 @@ describe('the Watch replay link', () => {
         if (url === 'https://s.test/') return new Response(null);
         const { query, variables } = JSON.parse(String(init.body));
         if (query.includes('fileUpload')) {
-          const uploadFile = { uploadUrl: 'https://s.test/', assetUrl: 'https://u.test/', headers: [] };
+          const uploadFile = {
+            uploadUrl: 'https://s.test/',
+            assetUrl: 'https://u.test/',
+            headers: [],
+          };
           return Response.json({ data: { fileUpload: { success: true, uploadFile } } });
         }
         description = variables.input.description;
@@ -146,6 +163,8 @@ describe('the Watch replay link', () => {
 
 it('replayPage locks the page down', () => {
   const { headers } = replayPage('<p>replay</p>');
+  // A forged replay could otherwise call other websites, or your app, as the person watching.
+  expect(headers.get('content-security-policy')).not.toContain('http');
   const policy = headers.get('content-security-policy') ?? '';
   expect(policy).toContain("default-src 'none'");
   expect(policy).toContain("frame-ancestors 'none'");

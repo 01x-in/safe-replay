@@ -30,7 +30,7 @@ LINK_ONLY=true
 | Setting | Meaning |
 |---|---|
 | `ALLOWED_ORIGINS` | Addresses of your app, separated by commas. Other websites are refused |
-| `REPORTS_PER_MINUTE` | Limit for all visitors together. Default 30 |
+| `REPORTS_PER_MINUTE` | Limit for all visitors together. Default 30. Leave it out with `REPORT_AUTH_URL`, which has no such limit |
 | `REPORT_AUTH_URL` | Optional. See [Only logged-in users](#only-logged-in-users) |
 | `DATA_DIR` | Folder for replays. Use `/data` and mount a volume there |
 | `RETENTION_DAYS` | Replays older than this are deleted. Default 30. `0` keeps them until you delete them |
@@ -39,7 +39,7 @@ LINK_ONLY=true
 | `LINEAR_API_KEY`, `LINEAR_TEAM` | Create Linear issues. `LINEAR_TEAM` is needed only if you are in several teams |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | Send to Slack. The bot needs `files:write`, or `chat:write` with `LINK_ONLY` |
 | `GITHUB_REPLAY_TOKEN`, `GITHUB_ISSUE_REPO`, `GITHUB_REPLAY_REPO` | Create GitHub issues. `GITHUB_REPLAY_REPO` is not needed with `LINK_ONLY` |
-| `PUBLIC_URL` | Address of this container, as your team's browsers reach it. Open it to see the list |
+| `PUBLIC_URL` | Address of this container, as your team's browsers reach it. Must be `https://`, except on `localhost`. Open it to see the list |
 | `VIEWER_USER`, `VIEWER_PASSWORD` | One login that your team shares. The password needs at least 16 characters. Without `VIEWER_USER`, any user name works |
 | `VIEWER_AUTH_URL` | Instead of a password: a route in your backend that answers 2xx only for people who may watch |
 | `PORT` | Default 8080 |
@@ -55,7 +55,7 @@ docker build -t safe-replay .
 ```
 
 ```bash
-docker run -d --restart unless-stopped --env-file safe-replay.env -p 8080:8080 -v replays:/data safe-replay
+docker run -d --restart unless-stopped --env-file safe-replay.env -p 127.0.0.1:8080:8080 -v replays:/data safe-replay
 ```
 
 With Docker Compose, next to your API:
@@ -66,13 +66,15 @@ services:
     image: safe-replay
     restart: unless-stopped
     env_file: safe-replay.env
-    ports: ['8080:8080']
+    ports: ['127.0.0.1:8080:8080']
     volumes: ['replays:/data']
 volumes:
   replays:
 ```
 
-Put it behind the proxy that already gives your backend HTTPS. If you use a path instead of its own
+Put it behind the proxy that already gives your backend HTTPS. The examples open the port only on the
+same computer, so nobody can go around the proxy. If your proxy runs in Docker too, remove `ports`
+and put both on the same Docker network. If you use a path instead of its own
 address, such as `https://app.example.com/safe-replay`, the proxy must remove `/safe-replay` before
 passing requests on.
 
@@ -91,10 +93,12 @@ You do not need a tracker: with `DATA_DIR` alone, reports only appear in this li
 
 ## Only logged-in users
 
-By default anyone who can open your app can send a report. To accept reports only from logged-in
+By default anyone who can reach the container can send a report, also with a script. That can fill
+your list or tracker with fake reports, up to the limits above. To accept reports only from logged-in
 users, set `REPORT_AUTH_URL` to a route you already have that refuses everyone else, such as
 `http://api:8000/api/me`. The container calls it with the user's `Authorization` and `Cookie` headers,
-and accepts the report if the answer is 2xx.
+and accepts the report if the answer is 2xx. The container must be able to reach that address: put it
+in the same Compose file as your backend, or add `--network <your network>` to `docker run`.
 
 - **Login by token:** pass it to the button.
 
@@ -124,7 +128,9 @@ tracker, with the replay as a file to download. There is no list and no **Watch 
 - With `LINK_ONLY=true`, the title and details that the user typed still go to the tracker. If the
   replay cannot be saved here, nothing is sent and the user is asked to try again.
 - Replays are masked but not encrypted on disk. Use an encrypted volume if your rules need it.
-
+- The player loads nothing from the web, so a fake replay cannot act for the person watching. Images,
+  fonts and stylesheets that your app loads from another address are therefore missing there.
+- Run one container per folder.
 - The login is shared by the whole team, and wrong guesses are not limited. Use a long random password,
   and change it when someone leaves. There are no separate users yet.
 - Anyone who can open the list can also delete replays.

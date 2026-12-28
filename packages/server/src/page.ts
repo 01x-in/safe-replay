@@ -1,14 +1,15 @@
 // The replay runs on your app's address, so it may not call your API, open windows, leave the page
 // or be framed. The file's own policy also limits scripts to the player. A sandbox without
 // `allow-same-origin` would be stricter, but rrweb cannot play in one.
+// Nothing loads from the web either: a forged replay could name addresses that act for the reader.
 const HEADERS = {
   'content-type': 'text/html; charset=utf-8',
   'content-security-policy': [
     "default-src 'none'",
     "script-src 'unsafe-inline'",
-    "style-src 'unsafe-inline' https:",
-    'img-src data: https:',
-    'font-src data: https:',
+    "style-src 'unsafe-inline'",
+    'img-src data:',
+    'font-src data:',
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",

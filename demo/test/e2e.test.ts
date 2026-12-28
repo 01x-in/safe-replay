@@ -2,6 +2,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import {
   type Attachment,
   type Destination,
@@ -9,6 +10,7 @@ import {
   linear,
   replayPage,
 } from '@safe-replay/server';
+import { replayToHtml } from '@safe-replay/viewer';
 import { type Browser, type Page, chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type Demo, startDemo } from '../server.ts';
@@ -23,7 +25,7 @@ let failNext = true;
 const received: { report: Report; replay: Attachment }[] = [];
 const destination: Destination = {
   name: 'test',
-  async deliver(report, replay: Attachment) {
+  async deliver(report, replay) {
     if (failNext) {
       failNext = false;
       throw new Error('first delivery fails on purpose');
@@ -80,7 +82,10 @@ describe('from the report button to playback', () => {
     await expect.poll(() => app.getByText('Report sent').isVisible()).toBe(true);
     expect(received).toHaveLength(1);
     expect(received[0]?.report.description).toBe('Call [redacted]');
-    expect(received[0]?.replay).toMatchObject({ filename: 'replay.html', contentType: 'text/html' });
+    expect(received[0]?.replay).toMatchObject({
+      filename: 'replay.html',
+      contentType: 'text/html',
+    });
   });
 
   it('plays the attached file offline, without leaking anything', async () => {
@@ -201,6 +206,52 @@ describe('from the report button to playback', () => {
       ),
     );
     expect(call).toBe('blocked');
+    await viewer.close();
+  }, 20_000);
+
+  it('loads nothing from the web for a forged replay', async () => {
+    const { report } = received[0] ?? {};
+    if (!report) throw new Error('No report to show');
+    const element = (id: number, tagName: string, attributes = {}, childNodes: unknown[] = []) => ({
+      type: 2,
+      id,
+      tagName,
+      attributes,
+      childNodes,
+    });
+    const target = 'https://app.test/forged';
+    const body = element(4, 'body', {}, [
+      element(5, 'img', { src: `${target}.png` }),
+      element(6, 'link', { rel: 'stylesheet', href: `${target}.css` }),
+      element(7, 'iframe', { src: `${target}.html` }),
+      element(8, 'p', { style: `background: url(${target}.png)` }),
+    ]);
+    const node = {
+      type: 0,
+      id: 1,
+      childNodes: [element(2, 'html', {}, [element(3, 'head'), body])],
+    };
+    const events = [
+      { type: 4, timestamp: 1, data: { href: demo.url, width: 800, height: 600 } },
+      { type: 2, timestamp: 2, data: { node, initialOffset: { top: 0, left: 0 } } },
+      { type: 5, timestamp: 1000, data: { tag: 'end', payload: {} } },
+    ];
+    const html = replayToHtml(report, new Uint8Array(gzipSync(JSON.stringify(events))));
+
+    const viewer = await browser.newPage();
+    const loaded: string[] = [];
+    await viewer.route('**/forged*', async (route) => {
+      loaded.push(route.request().url());
+      await route.fulfill({ body: '' });
+    });
+    await viewer.route(`${demo.url}/replays/2`, async (route) => {
+      const { headers } = replayPage(null);
+      await route.fulfill({ body: html, headers: Object.fromEntries(headers) });
+    });
+    await viewer.goto(`${demo.url}/replays/2`);
+    await expect.poll(() => viewer.frameLocator('iframe').first().locator('img').count()).toBe(1);
+    await viewer.waitForTimeout(500);
+    expect(loaded).toEqual([]);
     await viewer.close();
   }, 20_000);
 

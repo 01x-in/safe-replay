@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
 import type { Attachment, Destination, Report } from './index';
+import { escapeUrl } from './markdown';
 
 const API_URL = 'https://slack.com/api/';
 
@@ -7,7 +8,9 @@ const ConfigSchema = z.object({
   token: z.string().check(z.minLength(1, 'token is empty')),
   channelId: z
     .string()
-    .check(z.regex(/^[A-Z][A-Z0-9]+$/, 'channelId must be an ID such as "C0123AB4CDE", not a name')),
+    .check(
+      z.regex(/^[A-Z][A-Z0-9]+$/, 'channelId must be an ID such as "C0123AB4CDE", not a name'),
+    ),
 });
 
 export interface SlackOptions {
@@ -32,7 +35,7 @@ function describeReport(report: Report, watchUrl = ''): string {
   return [
     `*${inline(report.title)}*`,
     escapeText(report.description),
-    watchUrl && `<${watchUrl}|Watch replay>`,
+    watchUrl && `<${escapeText(escapeUrl(watchUrl))}|Watch replay>`,
     [
       `Page: ${inline(report.route)}`,
       `Reported: ${new Date(report.capturedAt).toISOString()}`,
@@ -92,12 +95,6 @@ export function slack(options: SlackOptions): Destination {
   return {
     name: 'slack',
     async deliver(report, replay) {
-      const text = describeReport(report, replay.watchUrl);
-      if (!('bytes' in replay)) {
-        const fields = { channel: channelId, text, unfurl_links: 'false', unfurl_media: 'false' };
-        await call('chat.postMessage', fields, SentSchema);
-        return {};
-      }
       const id = await upload(replay);
       // Nothing appears in Slack until this call, so a failed upload leaves no half-made message.
       await call(
@@ -105,10 +102,16 @@ export function slack(options: SlackOptions): Destination {
         {
           files: JSON.stringify([{ id, title: replay.filename }]),
           channel_id: channelId,
-          initial_comment: text,
+          initial_comment: describeReport(report, replay.watchUrl),
         },
         SentSchema,
       );
+      return {};
+    },
+    async deliverLink(report, { watchUrl }) {
+      const text = describeReport(report, watchUrl);
+      const fields = { channel: channelId, text, unfurl_links: 'false', unfurl_media: 'false' };
+      await call('chat.postMessage', fields, SentSchema);
       return {};
     },
   };

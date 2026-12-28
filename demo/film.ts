@@ -186,7 +186,7 @@ async function film(story: Story): Promise<string> {
   const services = configuredDestinations();
   const destination: Destination = {
     name: 'film',
-    async deliver(report, replay: Attachment) {
+    async deliver(report, replay) {
       attached = replay;
       for (const service of services) {
         const { url } = await service.deliver(report, replay);

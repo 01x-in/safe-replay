@@ -103,12 +103,24 @@ describe('linkOnly', () => {
     let received: unknown;
     await send({
       name: 'custom',
-      async deliver(_report, replay) {
-        received = replay;
+      deliver: () => Promise.reject(new Error('must not be called')),
+      async deliverLink(_report, link) {
+        received = link;
         return {};
       },
     });
     expect(received).toEqual({ watchUrl });
+  });
+
+  it('refuses destinations that can only take a file', () => {
+    expect(() =>
+      createReportHandler({
+        authorize: () => true,
+        destinations: [{ name: 'custom', deliver: async () => ({}) }],
+        saveReplay: async () => watchUrl,
+        linkOnly: true,
+      }),
+    ).toThrow('custom');
   });
 
   it('needs saveReplay', () => {

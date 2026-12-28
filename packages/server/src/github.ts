@@ -1,6 +1,6 @@
 import * as z from 'zod/mini';
 import type { Attachment, Destination, Report } from './index';
-import { escapeMarkdown } from './markdown';
+import { escapeMarkdown, escapeUrl } from './markdown';
 
 const API_URL = 'https://api.github.com/repos/';
 const SAVE_ATTEMPTS = 3;
@@ -53,7 +53,7 @@ function describeIssue(
   const inline = (text: string): string => literal(text.replace(/\s+/g, ' '));
   return [
     literal(report.description),
-    ...(watchUrl ? [`[Watch replay](${watchUrl})`] : []),
+    ...(watchUrl ? [`[Watch replay](${escapeUrl(watchUrl)})`] : []),
     ...(file ? [`[${file.name}](${file.url}) (download it, then open it in a browser)`] : []),
     [
       `- Page: ${inline(report.route)}`,
@@ -125,21 +125,27 @@ export function github(options: GitHubOptions): Destination {
     return (await read(response, 'save the replay', FileSchema)).content.html_url;
   }
 
+  async function createIssue(
+    report: Report,
+    watchUrl?: string,
+    replay?: Attachment,
+  ): Promise<{ url: string }> {
+    const file = replay && { name: replay.filename, url: await save(replay) };
+    const issue = await read(
+      await request('POST', `${repo}/issues`, {
+        title: report.title,
+        body: describeIssue(report, watchUrl, file),
+        ...(labels ? { labels } : {}),
+      }),
+      'create the issue',
+      IssueSchema,
+    );
+    return { url: issue.html_url };
+  }
+
   return {
     name: 'github',
-    async deliver(report, replay) {
-      const file =
-        'bytes' in replay ? { name: replay.filename, url: await save(replay) } : undefined;
-      const issue = await read(
-        await request('POST', `${repo}/issues`, {
-          title: report.title,
-          body: describeIssue(report, replay.watchUrl, file),
-          ...(labels ? { labels } : {}),
-        }),
-        'create the issue',
-        IssueSchema,
-      );
-      return { url: issue.html_url };
-    },
+    deliver: (report, replay) => createIssue(report, replay.watchUrl, replay),
+    deliverLink: (report, { watchUrl }) => createIssue(report, watchUrl),
   };
 }

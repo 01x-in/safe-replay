@@ -26,9 +26,7 @@ const EnvSchema = z.object({
   ),
   PUBLIC_URL: address,
   VIEWER_AUTH_URL: address,
-  VIEWER_USER: text.check(
-    z.refine((value) => !value?.includes(':'), 'cannot contain a colon'),
-  ),
+  VIEWER_USER: text.check(z.refine((value) => !value?.includes(':'), 'cannot contain a colon')),
   VIEWER_PASSWORD: text.check(
     z.refine((value) => !value || value.length >= 16, 'must have at least 16 characters'),
   ),
@@ -69,6 +67,12 @@ export interface Settings {
   maxStorageBytes: number;
   /** Present when the team can watch replays on this server. */
   viewer?: { publicUrl: string; access: ViewerAccess };
+}
+
+/** The password travels to this address, so plain HTTP is only accepted on this computer. */
+function isSecure(value: string): boolean {
+  const { protocol, hostname } = new URL(value);
+  return protocol === 'https:' || LOCAL.test(hostname);
 }
 
 function readOrigin(value: string): string | null {
@@ -119,6 +123,12 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   if (origins.length === 0 || origins.includes(null)) {
     problems.push('ALLOWED_ORIGINS must list your app, such as https://app.example.com');
   }
+  // Listed but empty is usually a template without its value. It must not switch protection off.
+  for (const name of ['REPORT_AUTH_URL', 'LINK_ONLY'] as const) {
+    if (source[name] !== undefined && !env[name]) {
+      problems.push(`${name} is empty. Give it a value, or remove the line`);
+    }
+  }
   if (env.REPORT_AUTH_URL && env.REPORTS_PER_MINUTE) {
     problems.push('REPORTS_PER_MINUTE has no effect with REPORT_AUTH_URL. Remove one of them');
   }
@@ -131,6 +141,9 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   }
   if (!env.PUBLIC_URL && (authUrl || password || env.DATA_DIR)) {
     problems.push('PUBLIC_URL is missing. It is the address where your team opens this server');
+  }
+  if (env.PUBLIC_URL && !isSecure(env.PUBLIC_URL)) {
+    problems.push('PUBLIC_URL must start with https://, or the password could be read on the way');
   }
   if (env.PUBLIC_URL && !env.DATA_DIR) {
     problems.push('PUBLIC_URL needs DATA_DIR, to have replays to show');

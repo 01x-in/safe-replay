@@ -82,9 +82,10 @@ const inside = (link: string): string => link.replace('https://replays.test/base
 describe('reports', () => {
   it('asks the team backend, then creates the issue', async () => {
     const { send, calls } = world();
-    const response = await app(base, send)(
-      report({ origin, authorization: 'Bearer user', cookie: 'session=1', 'x-other': 'no' }),
-    );
+    const response = await app(
+      base,
+      send,
+    )(report({ origin, authorization: 'Bearer user', cookie: 'session=1', 'x-other': 'no' }));
     expect(response.status).toBe(201);
     expect(response.headers.get('access-control-allow-origin')).toBe(origin);
     expect(calls[0]?.url).toBe('http://api.test/can-report');
@@ -95,7 +96,9 @@ describe('reports', () => {
     });
     // The user's login must never reach Linear.
     for (const call of calls.slice(1)) {
-      expect(JSON.stringify([...new Headers(call.init.headers)])).not.toMatch(/Bearer user|session/);
+      expect(JSON.stringify([...new Headers(call.init.headers)])).not.toMatch(
+        /Bearer user|session/,
+      );
     }
   });
 
@@ -111,6 +114,28 @@ describe('reports', () => {
     expect(calls[0]?.init.redirect).toBe('manual');
   });
 
+  it('gives up on slow services, and keeps addresses out of the logs', async () => {
+    const { send, calls } = world();
+    await app(base, send)(report());
+    expect(calls.length).toBeGreaterThan(2);
+    for (const { init } of calls) expect(init.signal).toBeInstanceOf(AbortSignal);
+
+    const lines: unknown[] = [];
+    const secret = { ...base, REPORT_AUTH_URL: 'http://api.test/me?token=hidden' };
+    for (const auth of [
+      () => new Response(null, { status: 401 }),
+      () => Promise.reject(new Error('fetch http://api.test/me?token=hidden failed')),
+    ]) {
+      const handle = createApp(readSettings(secret), {
+        fetch: world(auth).send,
+        log: (...line) => lines.push(...line),
+      });
+      expect((await handle(report())).status).toBe(401);
+    }
+    expect(lines.join(' ')).toContain('REPORT_AUTH_URL');
+    expect(lines.map(String).join(' ')).not.toContain('hidden');
+  });
+
   it('refuses other websites before asking anyone', async () => {
     const { send, calls } = world();
     for (const headers of [{ origin: 'https://evil.test' }, {} as Record<string, string>]) {
@@ -124,9 +149,10 @@ describe('reports', () => {
   it('answers the browser check for apps on another address', async () => {
     const { send } = world();
     const ask = (from: string): Promise<Response> =>
-      app(base, send)(
-        new Request('http://server/report', { method: 'OPTIONS', headers: { origin: from } }),
-      );
+      app(
+        base,
+        send,
+      )(new Request('http://server/report', { method: 'OPTIONS', headers: { origin: from } }));
     const allowed = await ask(origin);
     expect(allowed.status).toBe(204);
     expect(allowed.headers.get('access-control-allow-headers')).toContain('authorization');
@@ -181,6 +207,20 @@ describe('the Watch replay link in a Linear issue', () => {
     expect(no.calls).toHaveLength(1);
   });
 
+  it('counts a saved report as sent when Linear is down', async () => {
+    const store = await folderStore(await mkdtemp(join(tmpdir(), 'safe-replay-')));
+    const { send } = world();
+    const response = await app(
+      withViewer,
+      (url, init) =>
+        url.startsWith('http://api.test/') ? send(url, init) : Promise.reject(new Error('down')),
+      store,
+    )(report());
+    expect(response.status).toBe(207);
+    expect(await response.json()).toMatchObject({ failed: [{ name: 'linear' }] });
+    expect(await store.list()).toHaveLength(1);
+  });
+
   it('does not exist without PUBLIC_URL', async () => {
     const { send, link } = world();
     const handle = app(base, send);
@@ -215,11 +255,14 @@ describe('settings', () => {
       'only one of VIEWER_PASSWORD',
     ],
     ['a bad port', { PORT: 'abc' }, 'PORT'],
-  ])('stops at startup with %s, naming the setting but not its value', (_name, change, expected) => {
-    const read = (): unknown => readSettings({ ...base, ...change });
-    expect(read).toThrow(expected);
-    expect(read).not.toThrow('secret-token');
-  });
+  ])(
+    'stops at startup with %s, naming the setting but not its value',
+    (_name, change, expected) => {
+      const read = (): unknown => readSettings({ ...base, ...change });
+      expect(read).toThrow(expected);
+      expect(read).not.toThrow('secret-token');
+    },
+  );
 
   it('accepts several origins and ignores a final slash', () => {
     const settings = readSettings({ ...base, ALLOWED_ORIGINS: 'https://a.test/, https://b.test' });

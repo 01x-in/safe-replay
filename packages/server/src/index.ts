@@ -23,7 +23,9 @@ export interface ReplayLink {
 /** Anything that can take a JSON report and one file: a tracker, a chat channel, your API. */
 export interface Destination {
   name: string;
-  deliver(report: Report, replay: Attachment | ReplayLink): Promise<{ url?: string }>;
+  deliver(report: Report, replay: Attachment): Promise<{ url?: string }>;
+  /** Used instead of `deliver` with `linkOnly`, which refuses destinations without it. */
+  deliverLink?(report: Report, link: ReplayLink): Promise<{ url?: string }>;
 }
 
 export interface HandlerOptions {
@@ -110,8 +112,21 @@ export function createReportHandler(
   if (options.linkOnly && !options.saveReplay) {
     throw new Error('linkOnly needs saveReplay, or nobody could watch the replay');
   }
+  const fileOnly = options.destinations.find(({ deliverLink }) => !deliverLink);
+  if (options.linkOnly && fileOnly) {
+    throw new Error(`linkOnly: the destination "${fileOnly.name}" has no deliverLink`);
+  }
   const maxReplayBytes = options.maxReplayBytes ?? 10 * 1024 * 1024;
   const maxExpandedBytes = options.maxExpandedBytes ?? 100 * 1024 * 1024;
+
+  async function save(report: Report, replay: Attachment): Promise<string | undefined> {
+    try {
+      return await options.saveReplay?.(report, replay);
+    } catch (error) {
+      options.onError?.('saveReplay', error);
+      return undefined;
+    }
+  }
 
   return async (request) => {
     if (request.method !== 'POST') {
@@ -163,22 +178,20 @@ export function createReportHandler(
         }
       : { filename: 'replay.json.gz', contentType: 'application/gzip', bytes };
 
-    const watchUrl = await options.saveReplay?.(safeReport, rendered).catch((error: unknown) => {
-      options.onError?.('saveReplay', error);
-      return undefined;
-    });
-    let replay: Attachment | ReplayLink = watchUrl ? { ...rendered, watchUrl } : rendered;
-    if (options.linkOnly) {
-      if (!watchUrl) return problem(502, 'Delivery failed', 'The replay could not be saved.');
-      replay = { watchUrl };
+    const watchUrl = await save(safeReport, rendered);
+    if (options.linkOnly && !watchUrl) {
+      return problem(502, 'Delivery failed', 'The replay could not be saved.');
     }
+    const link = options.linkOnly && watchUrl ? { watchUrl } : undefined;
 
     const delivered: { name: string; url?: string }[] = [];
     const failed: { name: string }[] = [];
     await Promise.all(
       options.destinations.map(async (destination) => {
         try {
-          const result = await destination.deliver(safeReport, replay);
+          const result = await (link
+            ? destination.deliverLink?.(safeReport, link)
+            : destination.deliver(safeReport, watchUrl ? { ...rendered, watchUrl } : rendered));
           delivered.push({ name: destination.name, ...result });
         } catch (error) {
           failed.push({ name: destination.name });
@@ -206,24 +219,26 @@ export function webhook(options: WebhookOptions): Destination {
   const send = options.fetch ?? fetch;
   return {
     name: options.name ?? 'webhook',
-    async deliver(report, replay) {
-      const body = new FormData();
-      body.set('report', JSON.stringify(report));
-      if (replay.watchUrl) body.set('watchUrl', replay.watchUrl);
-      if ('bytes' in replay) {
-        body.set(
-          'replay',
-          new Blob([new Uint8Array(replay.bytes)], { type: replay.contentType }),
-          replay.filename,
-        );
-      }
-      const response = await send(options.url, {
-        method: 'POST',
-        body,
-        headers: options.headers ?? {},
-      });
-      if (!response.ok) throw new Error(`Webhook answered with HTTP ${response.status}`);
-      return {};
-    },
+    deliver: (report, replay) => post(report, replay.watchUrl, replay),
+    deliverLink: (report, { watchUrl }) => post(report, watchUrl),
   };
+  async function post(report: Report, watchUrl?: string, file?: Attachment): Promise<object> {
+    const body = new FormData();
+    body.set('report', JSON.stringify(report));
+    if (watchUrl) body.set('watchUrl', watchUrl);
+    if (file) {
+      body.set(
+        'replay',
+        new Blob([new Uint8Array(file.bytes)], { type: file.contentType }),
+        file.filename,
+      );
+    }
+    const response = await send(options.url, {
+      method: 'POST',
+      body,
+      headers: options.headers ?? {},
+    });
+    if (!response.ok) throw new Error(`Webhook answered with HTTP ${response.status}`);
+    return {};
+  }
 }

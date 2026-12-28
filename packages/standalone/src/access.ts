@@ -9,7 +9,7 @@ const TIMEOUT_MS = 5_000;
  * Lets the team's own backend decide: it receives the user's login and answers with a 2xx status
  * to allow. Everything else refuses, including a redirect to a login page and no answer at all.
  */
-export function askBackend(url: string, send: Send, log: Log) {
+export function askBackend(setting: string, url: string, send: Send, log: Log) {
   return async (request: Request): Promise<boolean> => {
     const headers = new Headers();
     for (const name of ['authorization', 'cookie']) {
@@ -20,10 +20,12 @@ export function askBackend(url: string, send: Send, log: Log) {
       const signal = AbortSignal.timeout(TIMEOUT_MS);
       const answer = await send(url, { headers, redirect: 'manual', signal });
       await answer.body?.cancel();
-      if (!answer.ok) log(`${url} refused with HTTP ${answer.status}`);
+      if (!answer.ok) log(`${setting} refused with HTTP ${answer.status}`);
       return answer.ok;
     } catch (error) {
-      log(`${url} did not answer, so access was refused`, error);
+      // The error can contain the address, and the address can contain a secret.
+      const reason = error instanceof Error ? error.name : 'unknown error';
+      log(`${setting} did not answer (${reason}), so access was refused`);
       return false;
     }
   };
@@ -47,16 +49,22 @@ export function askPassword(password: string, user?: string) {
 }
 
 /** Counts everyone together: behind a proxy, one visitor cannot be told from another. */
-export function limitPerMinute(limit: number): () => boolean {
+export function limitPerMinute(limit: number): { isReached(): boolean; count(): void } {
   let started = 0;
   let count = 0;
-  return () => {
-    const now = Date.now();
-    if (now - started >= 60_000) {
-      started = now;
-      count = 0;
-    }
-    count += 1;
-    return count <= limit;
+  const refresh = (): void => {
+    if (Date.now() - started < 60_000) return;
+    started = Date.now();
+    count = 0;
+  };
+  return {
+    isReached() {
+      refresh();
+      return count >= limit;
+    },
+    count() {
+      refresh();
+      count += 1;
+    },
   };
 }
