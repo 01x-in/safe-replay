@@ -204,9 +204,10 @@ export function linear(options: LinearOptions): Destination {
       const assetUrl = await upload(replay);
       // The viewer page can only show HTML, not raw events.
       const watchUrl =
-        viewerUrl && replay.contentType === 'text/html'
+        replay.watchUrl ??
+        (viewerUrl && replay.contentType === 'text/html'
           ? await signLink(viewerUrl, assetUrl, linkSecret)
-          : undefined;
+          : undefined);
       const { issueCreate } = await query(
         CREATE_ISSUE,
         {

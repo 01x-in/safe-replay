@@ -49,6 +49,7 @@ function describeIssue(report: Report, replay: Attachment, fileUrl: string): str
   const inline = (text: string): string => literal(text.replace(/\s+/g, ' '));
   return [
     literal(report.description),
+    ...(replay.watchUrl ? [`[Watch replay](${replay.watchUrl})`] : []),
     `[${replay.filename}](${fileUrl}) (download it, then open it in a browser)`,
     [
       `- Page: ${inline(report.route)}`,

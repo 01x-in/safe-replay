@@ -25,6 +25,10 @@ const EnvSchema = z.object({
   LINK_SECRET: text.check(
     z.refine((value) => !value || value.length >= 32, 'must have at least 32 characters'),
   ),
+  DATA_DIR: text,
+  RETENTION_DAYS: text.check(
+    z.refine((value) => !value || /^\d{1,5}$/.test(value), 'must be a number of days'),
+  ),
   LINEAR_API_KEY: text,
   LINEAR_TEAM: text,
   SLACK_BOT_TOKEN: text,
@@ -43,8 +47,10 @@ export interface Settings {
   linear?: { apiKey: string; team?: string; linkSecret?: string };
   slack?: { token: string; channelId: string };
   github?: { token: string; repo: string; replayRepo: string };
-  /** Present when tickets get a "Watch replay" link. */
-  viewer?: { url: string; access: { authUrl: string } | { password: string } };
+  /** Present when replays are kept here. `keepDays: 0` keeps them until someone deletes them. */
+  files?: { folder: string; keepDays: number };
+  /** Present when the team can watch replays on this server. */
+  viewer?: { publicUrl: string; access: { authUrl: string } | { password: string } };
 }
 
 function readOrigin(value: string): string | null {
@@ -73,8 +79,10 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   };
   const slack = together(['SLACK_BOT_TOKEN', 'SLACK_CHANNEL_ID']);
   const github = together(['GITHUB_REPLAY_TOKEN', 'GITHUB_ISSUE_REPO', 'GITHUB_REPLAY_REPO']);
-  if (!env.LINEAR_API_KEY && !slack && !github) {
-    problems.push('set LINEAR_API_KEY, or the Slack or GitHub settings, to say where reports go');
+  if (!env.LINEAR_API_KEY && !slack && !github && !env.DATA_DIR) {
+    problems.push(
+      'set LINEAR_API_KEY, the Slack or GitHub settings, or DATA_DIR, to say where reports go',
+    );
   }
 
   const origins = (env.ALLOWED_ORIGINS?.split(',') ?? [])
@@ -93,11 +101,11 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   if (env.PUBLIC_URL && !authUrl && !password) {
     problems.push('PUBLIC_URL needs VIEWER_PASSWORD or VIEWER_AUTH_URL, to say who may watch');
   }
-  if (!env.PUBLIC_URL && (authUrl || password)) {
-    problems.push('PUBLIC_URL is missing. Tickets cannot link to this server without it');
+  if (!env.PUBLIC_URL && (authUrl || password || env.DATA_DIR)) {
+    problems.push('PUBLIC_URL is missing. It is the address where your team opens this server');
   }
-  if (env.PUBLIC_URL && !env.LINEAR_API_KEY) {
-    problems.push('PUBLIC_URL only works with Linear. Set LINEAR_API_KEY or remove it');
+  if (env.PUBLIC_URL && !env.LINEAR_API_KEY && !env.DATA_DIR) {
+    problems.push('PUBLIC_URL needs DATA_DIR, or LINEAR_API_KEY, to have replays to show');
   }
   if (problems.length > 0) throw new Error(`Settings:\n- ${problems.join('\n- ')}`);
 
@@ -128,7 +136,10 @@ export function readSettings(source: Record<string, string | undefined>): Settin
         }
       : {}),
     ...(env.PUBLIC_URL
-      ? { viewer: { url: `${env.PUBLIC_URL.replace(/\/+$/, '')}/view`, access } }
+      ? { viewer: { publicUrl: env.PUBLIC_URL.replace(/\/+$/, ''), access } }
+      : {}),
+    ...(env.DATA_DIR
+      ? { files: { folder: env.DATA_DIR, keepDays: Number(env.RETENTION_DAYS ?? 30) } }
       : {}),
   };
 }

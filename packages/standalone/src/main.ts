@@ -3,7 +3,10 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { createApp } from './app';
+import { folderStore } from './files';
 import { type Settings, readSettings } from './settings';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function log(message: string, error?: unknown): void {
   console.error(message, ...(error === undefined ? [] : [error]));
@@ -30,8 +33,20 @@ async function reply(response: Response, outgoing: ServerResponse): Promise<void
   await pipeline(Readable.fromWeb(response.body as ReadableStream<Uint8Array>), outgoing);
 }
 
-function start(settings: Settings): void {
-  const app = createApp(settings, { fetch, log });
+async function start(settings: Settings): Promise<void> {
+  const { files } = settings;
+  const store = files ? await folderStore(files.folder) : undefined;
+  if (store && files && files.keepDays > 0) {
+    const clean = (): void => {
+      store.removeOlderThan(Date.now() - files.keepDays * DAY_MS).then(
+        (count) => count > 0 && console.log(`Deleted ${count} replays older than the limit`),
+        (error: unknown) => log('Old replays could not be deleted', error),
+      );
+    };
+    clean();
+    setInterval(clean, 60 * 60 * 1000).unref();
+  }
+  const app = createApp(settings, { fetch, log, ...(store ? { store } : {}) });
   const server = createServer(async (incoming, outgoing) => {
     try {
       await reply(await app(toRequest(incoming)), outgoing);
@@ -54,7 +69,7 @@ function start(settings: Settings): void {
 }
 
 try {
-  start(readSettings(process.env));
+  await start(readSettings(process.env));
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);

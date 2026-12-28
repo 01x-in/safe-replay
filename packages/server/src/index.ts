@@ -5,12 +5,15 @@ export type { Report } from '@safe-replay/core/schema';
 export { type GitHubOptions, github } from './github';
 export { type LinearOptions, linear } from './linear';
 export { type LinearViewerOptions, linearViewer } from './linear-viewer';
+export { replayPage } from './page';
 export { type SlackOptions, slack } from './slack';
 
 export interface Attachment {
   filename: string;
   contentType: string;
   bytes: Uint8Array;
+  /** Address where the replay plays in the browser, if `saveReplay` returned one. */
+  watchUrl?: string;
 }
 
 /** Anything that can take a JSON report and one file: a tracker, a chat channel, your API. */
@@ -31,6 +34,11 @@ export interface HandlerOptions {
    * `@safe-replay/viewer`. Without it, destinations receive the raw events as `replay.json.gz`.
    */
   renderReplay?(report: Report, replay: Uint8Array): string | Promise<string>;
+  /**
+   * Keeps a copy in your own storage and returns the address where your team can watch it. The
+   * issue or message then links to it. If this fails, the report is still sent, without the link.
+   */
+  saveReplay?(report: Report, replay: Attachment): Promise<string>;
   /** Receives the real error. The browser only learns which destination failed. */
   onError?(destination: string, error: unknown): void;
 }
@@ -135,13 +143,19 @@ export function createReportHandler(
       title: redactPatterns(report.title),
       description: redactPatterns(report.description),
     };
-    const attachment: Attachment = options.renderReplay
+    const rendered: Attachment = options.renderReplay
       ? {
           filename: 'replay.html',
           contentType: 'text/html',
           bytes: new TextEncoder().encode(await options.renderReplay(safeReport, bytes)),
         }
       : { filename: 'replay.json.gz', contentType: 'application/gzip', bytes };
+
+    const watchUrl = await options.saveReplay?.(safeReport, rendered).catch((error: unknown) => {
+      options.onError?.('saveReplay', error);
+      return undefined;
+    });
+    const attachment: Attachment = watchUrl ? { ...rendered, watchUrl } : rendered;
 
     const delivered: { name: string; url?: string }[] = [];
     const failed: { name: string }[] = [];

@@ -1,0 +1,161 @@
+import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../src/app';
+import { type Store, folderStore } from '../src/files';
+import { readSettings } from '../src/settings';
+
+const password = 'correct horse battery';
+const login = { authorization: `Basic ${btoa(`team:${password}`)}` };
+const report = {
+  title: '<img src=x onerror=alert(1)> fails',
+  description: '',
+  route: '/patients/*',
+  capturedAt: Date.UTC(2026, 0, 2),
+  replayFrom: 0,
+  userAgent: 'Test',
+};
+const page = (html = '<p>replay</p>'): Uint8Array => new TextEncoder().encode(html);
+
+let folder: string;
+let store: Store;
+beforeEach(async () => {
+  folder = join(await mkdtemp(join(tmpdir(), 'safe-replay-')), 'data');
+  store = await folderStore(folder);
+});
+
+describe('folderStore', () => {
+  it('saves, lists newest first, opens and removes', async () => {
+    const first = await store.save(report, page(), 1_000);
+    const second = await store.save({ ...report, title: 'Second' }, page('<p>two</p>'), 2_000);
+    expect((await store.list()).map(({ id }) => id)).toEqual([second, first]);
+    expect((await store.list())[0]).toMatchObject({ title: 'Second', savedAt: 2_000 });
+    expect(new TextDecoder().decode((await store.open(second)) ?? undefined)).toBe('<p>two</p>');
+    await store.remove(second);
+    expect(await store.open(second)).toBeNull();
+    expect(await store.list()).toHaveLength(1);
+  });
+
+  it('never leaves its folder', async () => {
+    await writeFile(join(folder, '..', 'replay.html'), 'outside');
+    for (const id of ['..', '../data', '', '.', 'a'.repeat(31), '%2e%2e']) {
+      expect(await store.open(id)).toBeNull();
+      await store.remove(id);
+    }
+    expect(await readdir(join(folder, '..'))).toContain('replay.html');
+  });
+
+  it('skips damaged and foreign entries', async () => {
+    await mkdir(join(folder, 'lost+found'));
+    await mkdir(join(folder, 'b'.repeat(32)));
+    await writeFile(join(folder, 'b'.repeat(32), 'report.json'), '{');
+    await store.save(report, page(), 1);
+    expect(await store.list()).toHaveLength(1);
+  });
+
+  it('removes only what is older than the limit', async () => {
+    await store.save({ ...report, title: 'Old' }, page(), 1_000);
+    await store.save({ ...report, title: 'New' }, page(), 5_000);
+    expect(await store.removeOlderThan(5_000)).toBe(1);
+    expect((await store.list()).map(({ title }) => title)).toEqual(['New']);
+  });
+
+  it('stops at startup if the folder cannot be used', async () => {
+    const file = join(folder, 'file');
+    await writeFile(file, '');
+    await expect(folderStore(file)).rejects.toThrow('DATA_DIR');
+  });
+});
+
+describe('pages', () => {
+  const env = {
+    ALLOWED_ORIGINS: 'https://app.test',
+    REPORT_AUTH_URL: 'http://api.test/can-report',
+    PUBLIC_URL: 'https://replays.test/base',
+    VIEWER_PASSWORD: password,
+    DATA_DIR: '/data',
+  };
+  const app = (): ((request: Request) => Promise<Response>) =>
+    createApp(readSettings(env), {
+      fetch: async () => new Response(null, { status: 204 }),
+      log: () => undefined,
+      store,
+    });
+  const get = (path: string, headers: Record<string, string> = login): Promise<Response> =>
+    app()(new Request(`http://server${path}`, { headers }));
+  const remove = (id: string, headers: Record<string, string>): Promise<Response> =>
+    app()(new Request(`http://server/replays/${id}/delete`, { method: 'POST', headers }));
+
+  it('works without any tracker: a report shows up in the list and plays', async () => {
+    const body = new FormData();
+    body.set('report', JSON.stringify({ ...report, title: 'From the button' }));
+    body.set('replay', new Blob([gzipSync('[]')]));
+    const headers = { origin: 'https://app.test' };
+    const sent = await app()(new Request('http://server/report', { method: 'POST', body, headers }));
+    expect(sent.status).toBe(201);
+
+    const list = await (await get('/')).text();
+    expect(list).toContain('From the button');
+    const path = /href="https:\/\/replays\.test\/base(\/replays\/[0-9a-f]{32})"/.exec(list)?.[1];
+    const player = await get(path ?? '');
+    expect(player.status).toBe(200);
+    expect(player.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(await player.text()).toContain('replay-data');
+  });
+
+  it('tells the reporter when nothing could be saved', async () => {
+    store = { ...store, save: () => Promise.reject(new Error('disk full')) };
+    const body = new FormData();
+    body.set('report', JSON.stringify(report));
+    body.set('replay', new Blob([gzipSync('[]')]));
+    const headers = { origin: 'https://app.test' };
+    const sent = await app()(new Request('http://server/report', { method: 'POST', body, headers }));
+    expect(sent.status).toBe(502);
+  });
+
+  it('shows typed text literally and allows no scripts', async () => {
+    await store.save(report, page(), 1);
+    const response = await get('/');
+    expect(await response.text()).toContain('&lt;img src=x onerror=alert(1)&gt; fails');
+    const policy = response.headers.get('content-security-policy');
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).not.toContain('script-src');
+  });
+
+  it('needs the password everywhere', async () => {
+    const id = await store.save(report, page(), 1);
+    for (const path of ['/', `/replays/${id}`]) expect((await get(path, {})).status).toBe(401);
+    expect((await remove(id, { origin: 'https://replays.test' })).status).toBe(401);
+    expect(await store.list()).toHaveLength(1);
+  });
+
+  it('deletes only from its own page, not from another website', async () => {
+    const id = await store.save(report, page(), 1);
+    for (const from of ['https://evil.test', 'null', undefined]) {
+      const headers: Record<string, string> = { ...login, ...(from ? { origin: from } : {}) };
+      expect((await remove(id, headers)).status).toBe(403);
+    }
+    expect((await get(`/replays/${id}/delete`)).status).toBe(404);
+    expect(await store.list()).toHaveLength(1);
+
+    const done = await remove(id, { ...login, origin: 'https://replays.test' });
+    expect(done.status).toBe(303);
+    expect(done.headers.get('location')).toBe('https://replays.test/base/');
+    expect(await store.list()).toHaveLength(0);
+  });
+
+  it('answers 404 for a replay that is gone', async () => {
+    expect((await get(`/replays/${'a'.repeat(32)}`)).status).toBe(404);
+  });
+
+  it('checks the settings', () => {
+    expect(readSettings(env).files).toEqual({ folder: '/data', keepDays: 30 });
+    expect(readSettings({ ...env, RETENTION_DAYS: '0' }).files?.keepDays).toBe(0);
+    expect(() => readSettings({ ...env, RETENTION_DAYS: 'x' })).toThrow('RETENTION_DAYS');
+    expect(() => readSettings({ ...env, PUBLIC_URL: '', VIEWER_PASSWORD: '' })).toThrow(
+      'PUBLIC_URL',
+    );
+  });
+});

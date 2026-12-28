@@ -11,7 +11,7 @@ backend, then to your own Linear, Slack or GitHub.
 | `@safe-replay/widget` | "Report issue" button and form for your frontend. Start here |
 | `@safe-replay/server` | Handler for your backend; holds your tokens and forwards reports |
 | `@safe-replay/viewer` | Turns a replay into one HTML file that plays by itself |
-| [`standalone`](packages/standalone/README.md) | The backend as a container, for teams that do not use JavaScript |
+| [`standalone`](packages/standalone/README.md) | The backend as a container, with a page to list and watch replays |
 | `@safe-replay/core` | Recording and masking, if you want to build your own form |
 
 Try it with `pnpm install && pnpm demo` (Node 22.18 or later), then open http://127.0.0.1:4173.
@@ -53,10 +53,16 @@ export const POST = createReportHandler({
 ```
 
 Backend not in JavaScript? Run the same handler as a [small container](packages/standalone/README.md)
-next to your FastAPI, Django, Rails or other backend.
+next to your FastAPI, Django, Rails or other backend. It can keep the replays in your own folder and
+has a page to list, watch and delete them.
 
 `replay.html` works offline, straight from the ticket. Many tools do not preview HTML, so people
 download it and open it in a browser. It adds about 300 KB to each report.
+
+To keep a copy in your own storage, pass `saveReplay`. It receives the report and the file, and
+returns the address where your team can watch it. Issues and messages then get a **Watch replay**
+link. Protect that address with your own login, and answer with `replayPage(html)`, which adds the
+security headers.
 
 ### Linear
 

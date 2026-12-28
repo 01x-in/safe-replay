@@ -1,29 +1,9 @@
 import * as z from 'zod/mini';
 import { readLink } from './link';
+import { replayPage } from './page';
 import { problem } from './problem';
 
 const STORAGE_ORIGIN = 'https://uploads.linear.app';
-
-// The replay runs on your app's address, so it may not call your API, open windows, leave the page
-// or be framed. The file's own policy also limits scripts to the player. A sandbox without
-// `allow-same-origin` would be stricter, but rrweb cannot play in one.
-const HEADERS = {
-  'content-type': 'text/html; charset=utf-8',
-  'content-security-policy': [
-    "default-src 'none'",
-    "script-src 'unsafe-inline'",
-    "style-src 'unsafe-inline' https:",
-    'img-src data: https:',
-    'font-src data: https:',
-    "base-uri 'none'",
-    "form-action 'none'",
-    "frame-ancestors 'none'",
-    'sandbox allow-scripts allow-same-origin',
-  ].join('; '),
-  'cache-control': 'private, no-store',
-  'referrer-policy': 'no-referrer',
-  'x-content-type-options': 'nosniff',
-};
 
 export const LinkSecretSchema = z.optional(
   z.string().check(z.minLength(32, 'linkSecret must have at least 32 characters')),
@@ -80,7 +60,7 @@ export function linearViewer(
         return problem(404, 'Replay not found', 'The file is no longer in Linear.');
       }
       if (!file.ok) throw new Error(`Linear storage answered with HTTP ${file.status}`);
-      return new Response(file.body, { headers: HEADERS });
+      return replayPage(file.body);
     } catch (error) {
       options.onError?.(error);
       return problem(502, 'Replay not available', 'The file could not be fetched from Linear.');

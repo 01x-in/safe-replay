@@ -10,6 +10,8 @@ FROM node:24-alpine
 WORKDIR /app
 COPY --from=build /repo/packages/standalone/dist/main.js ./main.mjs
 COPY LICENSE ./
+# Used when DATA_DIR=/data. Mount a volume here, or replays are lost with the container.
+RUN mkdir /data && chown node:node /data
 USER node
 ENV NODE_ENV=production PORT=8080
 EXPOSE 8080

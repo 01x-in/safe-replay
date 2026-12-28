@@ -27,11 +27,12 @@ function escapeText(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function describeReport(report: Report): string {
+function describeReport(report: Report, watchUrl = ''): string {
   const inline = (text: string): string => escapeText(text.replace(/\s+/g, ' '));
   return [
     `*${inline(report.title)}*`,
     escapeText(report.description),
+    watchUrl && `<${watchUrl}|Watch replay>`,
     [
       `Page: ${inline(report.route)}`,
       `Reported: ${new Date(report.capturedAt).toISOString()}`,
@@ -98,7 +99,7 @@ export function slack(options: SlackOptions): Destination {
         {
           files: JSON.stringify([{ id, title: replay.filename }]),
           channel_id: channelId,
-          initial_comment: describeReport(report),
+          initial_comment: describeReport(report, replay.watchUrl),
         },
         CompleteSchema,
       );
