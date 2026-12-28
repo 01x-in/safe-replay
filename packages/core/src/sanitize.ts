@@ -7,6 +7,7 @@ import {
   NodeType,
   type serializedNodeWithId,
 } from '@rrweb/types';
+import { isSensitiveInput, isTextField, isTextVisible } from './fields';
 import type { Policy } from './policy';
 import { maskText, redactPatterns, sanitizeCss, sanitizeCssValue } from './redact';
 
@@ -32,18 +33,6 @@ const RRWEB_LAYOUT = /^rr_(?:width|height|scroll|media)/;
 const CONTENT = new Set(['title', 'alt', 'placeholder', 'aria-label', 'label', 'value']);
 const STATE = new Set(['checked', 'selected']);
 
-export function isSensitiveInput(element: Element): boolean {
-  const type = element.getAttribute('type')?.toLowerCase();
-  return type === 'password' || type === 'hidden';
-}
-
-/** Fields where the value is text. For a checkbox or radio button, the value is an answer. */
-function isTextField(element: Element): boolean {
-  if (element.tagName === 'TEXTAREA') return true;
-  const type = element.getAttribute('type')?.toLowerCase();
-  return element.tagName === 'INPUT' && type !== 'checkbox' && type !== 'radio';
-}
-
 export function createSanitizer(
   policy: Policy,
   getNode: GetNode,
@@ -51,6 +40,14 @@ export function createSanitizer(
   const elementOf = (id: number): Element | null => {
     const node = getNode(id);
     return node?.nodeType === 1 ? (node as Element) : null;
+  };
+
+  /** rrweb skips our mask function for some text, such as text directly in a shadow root. */
+  const pageText = (id: number, text: string): string => {
+    const parent = getNode(id)?.parentNode ?? null;
+    const owner = parent && 'host' in parent ? (parent as ShadowRoot).host : parent;
+    const element = owner?.nodeType === 1 ? (owner as Element) : null;
+    return isTextVisible(policy, element) ? redactPatterns(text) : maskText(text);
   };
 
   const attribute = (
@@ -75,6 +72,9 @@ export function createSanitizer(
       // Without this, typed text would vanish from the replay at every new snapshot.
       return key === 'value' && isTextField(element) ? maskText(String(value)) : undefined;
     }
+    if (key === 'value' && isTextField(element) && !isTextVisible(policy, element)) {
+      return maskText(String(value));
+    }
     if (STATE.has(key)) return value;
     if (CONTENT.has(key)) return redactPatterns(String(value));
     // Allowed images keep their address but lose the query string, where tokens live.
@@ -88,6 +88,8 @@ export function createSanitizer(
     switch (input.type) {
       case NodeType.Element: {
         const element = elementOf(input.id);
+        // Notes password fields now, in case the page shows the password later.
+        if (element) isSensitiveInput(element);
         const attributes: typeof input.attributes = {};
         for (const [name, value] of Object.entries(input.attributes)) {
           const safe = attribute(input.tagName, element, name, value, input.attributes['rel']);
@@ -98,8 +100,12 @@ export function createSanitizer(
       case NodeType.Document:
         return { ...input, childNodes: input.childNodes.map(node) };
       case NodeType.Text:
-        // Other text was already handled by rrweb calling our maskTextFn.
-        return input.isStyle ? { ...input, textContent: sanitizeCss(input.textContent) } : input;
+        return {
+          ...input,
+          textContent: input.isStyle
+            ? sanitizeCss(input.textContent)
+            : pageText(input.id, input.textContent),
+        };
       case NodeType.Comment:
         return { ...input, textContent: '' };
       default:
@@ -138,13 +144,11 @@ export function createSanitizer(
           texts: data.texts.map((text) =>
             getNode(text.id)?.parentElement?.tagName === 'STYLE'
               ? { ...text, value: sanitizeCss(text.value ?? '') }
-              : text,
+              : { ...text, value: text.value === null ? null : pageText(text.id, text.value) },
           ),
         };
       case IncrementalSource.Input: {
-        const element = elementOf(data.id);
-        const visible = element && policy.isAllowed(element) && !isSensitiveInput(element);
-        return visible
+        return isTextVisible(policy, elementOf(data.id))
           ? { ...data, text: redactPatterns(data.text) }
           : { ...data, text: maskText(data.text), isChecked: false };
       }

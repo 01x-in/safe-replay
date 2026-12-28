@@ -48,6 +48,24 @@ function parseReport(value: unknown): Report | null {
   }
 }
 
+/** Reads the body, or returns null as soon as it is larger than `limit`. */
+async function readLimited(request: Request, limit: number): Promise<Blob | null> {
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  const reader = request.body?.getReader();
+  let size = 0;
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(new Uint8Array(value));
+  }
+  return new Blob(chunks);
+}
+
 /** Web-standard handler: works in Next.js routes, Hono, Workers, Bun, Deno and Node adapters. */
 export function createReportHandler(
   options: HandlerOptions,
@@ -61,12 +79,18 @@ export function createReportHandler(
     if (!(await options.authorize(request))) {
       return problem(401, 'Unauthorized', 'You are not allowed to send reports.');
     }
-    // Checked before reading, so an honest client cannot make us buffer a huge body.
-    if (Number(request.headers.get('content-length') ?? 0) > maxReplayBytes + 64 * 1024) {
+    const maxBodyBytes = maxReplayBytes + 64 * 1024;
+    const tooLarge = Number(request.headers.get('content-length') ?? 0) > maxBodyBytes;
+    // The size header can be missing or wrong, so the body is also counted while it is read.
+    const body = tooLarge
+      ? null
+      : await readLimited(request, maxBodyBytes).catch(() => new Blob([]));
+    if (!body) {
       return problem(413, 'Replay too large', `The limit is ${maxReplayBytes} bytes.`);
     }
 
-    const form = await request.formData().catch(() => null);
+    const headers = { 'content-type': request.headers.get('content-type') ?? '' };
+    const form = await new Response(body, { headers }).formData().catch(() => null);
     const report = parseReport(form?.get('report'));
     const file = form?.get('replay');
     if (!report) return problem(400, 'Invalid report', 'The "report" field is missing or invalid.');

@@ -2,9 +2,10 @@ import { record } from '@rrweb/record';
 import type { eventWithTime } from '@rrweb/types';
 import { gzipSync, strToU8 } from 'fflate';
 import { ReplayBuffer } from './buffer';
+import { isTextVisible, watchCommittedValues } from './fields';
 import { createPolicy } from './policy';
 import { maskText, redactPatterns } from './redact';
-import { createSanitizer, isSensitiveInput } from './sanitize';
+import { createSanitizer } from './sanitize';
 import { type RecorderConfig, RecorderConfigSchema, type Report } from './schema';
 
 export type { RecorderConfig, Report, RouteRule } from './schema';
@@ -29,6 +30,10 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
   const buffer = new ReplayBuffer(resolved.windowMs);
   const sanitize = createSanitizer(policy, (id) => record.mirror.getNode(id));
 
+  const mask = (text: string, element: Element | null): string =>
+    isTextVisible(policy, element) ? redactPatterns(text) : maskText(text);
+
+  const unwatch = watchCommittedValues();
   const stop = record({
     emit: (event: eventWithTime): void => {
       const safe = sanitize(event);
@@ -37,13 +42,9 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
     checkoutEveryNms: resolved.windowMs / 2,
     blockSelector: policy.blockSelector,
     maskTextSelector: '*',
-    maskTextFn: (text: string, element: HTMLElement | null): string =>
-      policy.isAllowed(element) ? redactPatterns(text) : maskText(text),
+    maskTextFn: mask,
     maskAllInputs: true,
-    maskInputFn: (text: string, element: HTMLElement): string =>
-      policy.isAllowed(element) && !isSensitiveInput(element)
-        ? redactPatterns(text)
-        : maskText(text),
+    maskInputFn: mask,
     slimDOMOptions: 'all',
     recordCanvas: false,
     recordCrossOriginIframes: false,
@@ -68,7 +69,10 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
         },
       };
     },
-    stop: (): void => stop?.(),
+    stop(): void {
+      stop?.();
+      unwatch();
+    },
   };
 }
 

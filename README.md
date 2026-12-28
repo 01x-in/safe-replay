@@ -136,6 +136,8 @@ Everything is masked unless you allow it. A mask always wins over an allow.
 | `data-phi-block` | `block` | Replace with an empty box |
 
 - Allowed text is still checked for SSNs, phone numbers, emails, dates and long numbers.
+- Text typed into an allowed field stays masked until the user leaves the field.
+- Passwords, one-time codes and card fields are never recorded, even if you allow them.
 - Real URLs are never recorded, only the matching route pattern.
 - `block` selectors apply on every page, because rrweb reads them once at startup.
 - Prefer markup over route rules. In a single-page app, the URL and the content can change at
@@ -166,3 +168,9 @@ pnpm typecheck && pnpm test && pnpm build
 
 Set `SAFE_REPLAY_CHROMIUM` to use a Chromium you already have. When you find a new way for content to
 leak, plant a `ZQ…` value for it in `packages/core/test/fixture.html` first, then fix it.
+
+## Licence
+
+[MIT with the Commons Clause](LICENSE). Your team may use and change this for free, including at
+work. You may not sell it, or sell a product or service whose value comes mainly from it. Because of
+that limit, this is "source available", not open source.

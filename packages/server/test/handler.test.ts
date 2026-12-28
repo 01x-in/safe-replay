@@ -75,6 +75,31 @@ describe('createReportHandler', () => {
     expect((await handler(request())).status).toBe(413);
   });
 
+  it('stops reading an oversized upload that does not declare its size', async () => {
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller): void {
+        sent += 64 * 1024;
+        if (sent > 20 * 1024 * 1024) controller.close();
+        else controller.enqueue(new Uint8Array(64 * 1024));
+      },
+    });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body,
+      duplex: 'half',
+      headers: { 'content-type': 'multipart/form-data; boundary=x' },
+    };
+    const handler = createReportHandler({
+      destinations: [ok()],
+      authorize: () => true,
+      maxReplayBytes: 1024,
+    });
+    const response = await handler(new Request('https://app.test/report', init));
+    expect(response.status).toBe(413);
+    expect(sent).toBeLessThan(1024 * 1024);
+  });
+
   it('reports partial failure without exposing the error', async () => {
     const handler = createReportHandler({ destinations: [ok(), broken], authorize: () => true });
     const response = await handler(request());

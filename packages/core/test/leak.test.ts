@@ -207,6 +207,111 @@ describe('PHI leak test in a real browser', () => {
     await target.close();
   });
 
+  /** Records a small page while `act` uses it, and returns everything that was captured. */
+  async function recordPage(body: string, act: (target: Page) => Promise<void>): Promise<string> {
+    const target = await browser.newPage();
+    await target.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body }));
+    await target.goto(ORIGIN);
+    await target.addScriptTag({ content: script });
+    await target.evaluate(() => window.harness.startMasked());
+    await act(target);
+    await target.waitForTimeout(100);
+    const bytes = await target.evaluate(() => window.harness.readMasked());
+    await target.close();
+    return strFromU8(gunzipSync(Uint8Array.from(bytes)));
+  }
+
+  it('masks text placed directly in a shadow root, when added and when changed', async () => {
+    const text = await recordPage('<div id="host"></div>', async (target) => {
+      await target.evaluate(async () => {
+        const root = document.getElementById('host')?.attachShadow({ mode: 'open' });
+        const node = document.createTextNode('ZQSHADOWADDED');
+        root?.append(node);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        node.nodeValue = 'ZQSHADOWCHANGED';
+      });
+    });
+    expect(canaries(text)).toEqual([]);
+  });
+
+  it('keeps an allowed password field masked after "show password"', async () => {
+    const text = await recordPage(
+      '<input id="pw" type="password" data-phi-allow>',
+      async (target) => {
+        await target.locator('#pw').pressSequentially('ZQHIDDENPW');
+        await target.evaluate(() => document.getElementById('pw')?.setAttribute('type', 'text'));
+        await target.locator('#pw').pressSequentially('ZQSHOWNPW');
+        await target.locator('#pw').blur();
+      },
+    );
+    expect(canaries(text)).toEqual([]);
+  });
+
+  it.each(['new-password', 'one-time-code', 'section-pay cc-number'])(
+    'never records an allowed field with autocomplete="%s"',
+    async (autocomplete) => {
+      const text = await recordPage(
+        `<input id="field" autocomplete="${autocomplete}" data-phi-allow>`,
+        async (target) => {
+          await target.locator('#field').fill('ZQSECRET');
+          await target.locator('#field').blur();
+        },
+      );
+      expect(canaries(text)).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['input', '<input id="field" data-phi-allow><button>Next</button>'],
+    ['textarea', '<textarea id="field" data-phi-allow></textarea><button>Next</button>'],
+    ['editable', '<div id="field" contenteditable data-phi-allow></div><button>Next</button>'],
+  ])('does not record a half-typed identifier in an allowed %s', async (_name, body) => {
+    const text = await recordPage(body, async (target) => {
+      await target.locator('#field').pressSequentially('zqperson@example.org');
+      await target.getByRole('button').focus();
+    });
+    expect(text).not.toContain('zqp');
+    expect(text).toContain('[redacted]');
+  });
+
+  it('does not record a half-typed identifier when a snapshot is taken while typing', async () => {
+    const text = await recordPage('<input id="field" data-phi-allow>', async (target) => {
+      await target.locator('#field').pressSequentially('zqperson@exam');
+    });
+    expect(text).not.toContain('zqp');
+  });
+
+  it('does not record a half-typed identifier in a field inside a frame', async () => {
+    const text = await recordPage('<p>Outer page</p>', async (target) => {
+      await target.evaluate(async () => {
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<input id="field" data-phi-allow>';
+        const loaded = new Promise((resolve) => frame.addEventListener('load', resolve));
+        document.documentElement.setAttribute('data-phi-allow', '');
+        document.body.append(frame);
+        await loaded;
+      });
+      await target.waitForTimeout(100);
+      await target.frameLocator('iframe').locator('#field').pressSequentially('zqperson@exam');
+    });
+    expect(text).not.toContain('zqp');
+    expect(text).toContain('*'.repeat('zqperson@exam'.length));
+  });
+
+  it('records the text of an allowed field once the user leaves it', async () => {
+    const text = await recordPage(
+      '<input id="field" data-phi-allow><button>Next</button>',
+      async (target) => {
+        await target.locator('#field').pressSequentially('Blue form');
+        await target.getByRole('button').focus();
+      },
+    );
+    const inputs: { data: { source?: number; text?: string } }[] = JSON.parse(text);
+    const typed = inputs.filter((event) => event.data.source === 5).map((event) => event.data.text);
+    expect(typed.at(-1)).toBe('Blue form');
+    expect(typed.slice(0, -1).join('')).toMatch(/^[*\s]+$/);
+  });
+
   it('still plays back', async () => {
     const text = await page.evaluate((json) => window.harness.replay(json), masked);
     expect(text).toContain('Patient chart');
