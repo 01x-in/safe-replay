@@ -95,60 +95,67 @@ export function maskText(text: string): string {
   return text.replace(/\S/g, '*');
 }
 
-// Text that never ends counts up to the end of the input, so that nothing is left unmasked.
-const ESCAPE = String.raw`\\(?:[\s\S]|$)`;
-const STRING = `"(?:${ESCAPE}|[^"\\\\])*(?:"|$)|'(?:${ESCAPE}|[^'\\\\])*(?:'|$)`;
-const URL_FUNCTION = `url\\(\\s*(?:(?:${STRING})[^)]*|(?:${ESCAPE}|[^)\\\\])*)(?:\\)|$)`;
+const ESCAPE = String.raw`\\(?:\r\n|[\s\S]|$)`;
+const STRING = `"(?:${ESCAPE}|[^"\\\\\\n\\r\\f])*"|'(?:${ESCAPE}|[^'\\\\\\n\\r\\f])*'`;
 
-const URL_TOKEN = new RegExp(URL_FUNCTION, 'gi');
-const STRING_OR_ESCAPE = new RegExp(`${STRING}|${ESCAPE}`, 'g');
-// Strings and addresses can hold comment marks, so they are matched first.
-const COMMENT = new RegExp(`${STRING}|${URL_FUNCTION}|${ESCAPE}|/\\*[\\s\\S]*?(?:\\*/|$)`, 'gi');
-const TEXT_DECLARATION = new RegExp(
-  `((?:content|--[\\w-]+)\\s*:)((?:${STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
+/** Everything in a stylesheet that can hold text or addresses, or decides how to read them. */
+const CSS_TOKEN = new RegExp(
+  [
+    String.raw`(?<comment>/\*[\s\S]*?(?:\*/|$))`,
+    `(?<rule>@import\\s*)(?<imported>${STRING})`,
+    `url\\(\\s*(?<url>(?:${STRING})[^)]*|(?:${ESCAPE}|[^)\\\\])*)(?:\\)|$)`,
+    `(?<string>${STRING})`,
+    // A string without an end. What follows can be anything, up to the end of the declaration.
+    `(?<broken>["'](?:${STRING}|${ESCAPE}|[^;}\\\\])*)`,
+    ESCAPE,
+    String.raw`(?<text>(?<![\w-])(?:content|--[\w-]+)\s*:)`,
+    '(?<end>[;}])',
+  ].join('|'),
   'gi',
 );
-const IMPORT = new RegExp(`(@import\\s*)(${STRING})`, 'gi');
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
 
-const stripComments = (css: string): string =>
-  css.replace(COMMENT, (token) => (token.startsWith('/*') ? '' : token));
+const quote = (text: string): string => `"${text.replaceAll('"', '%22')}"`;
 
-const stripUrls = (css: string): string =>
-  css
-    .replace(URL_TOKEN, (token) => {
-      const url = token
-        .replace(/^url\(|\)$/gi, '')
-        .trim()
-        .replace(/^["']|["']$/g, '');
-      if (FONT_DATA.test(url)) return `url("${url.replaceAll('"', '%22')}")`;
-      const address = /^data:/i.test(url) ? '' : cleanUrl(url);
-      if (!FONT_FILE.test(address)) return 'url("data:,")';
-      return `url("${address.replaceAll('"', '%22')}")`;
-    })
-    .replace(
-      IMPORT,
-      (_match, start: string, url: string) => `${start}"${cleanUrl(url.slice(1, -1)).replaceAll('"', '%22')}"`,
-    );
+/** Only fonts keep their address, because icons need them. */
+function cleanCssUrl(token: string): string {
+  const url = token.trim().replace(/^["']|["']$/g, '');
+  if (FONT_DATA.test(url)) return `url(${quote(url)})`;
+  const address = /^data:/i.test(url) ? '' : cleanUrl(url);
+  return `url(${quote(FONT_FILE.test(address) ? address : 'data:,')})`;
+}
 
-const maskStrings = (css: string): string =>
-  css.replace(STRING_OR_ESCAPE, (value) =>
-    value.startsWith('\\') || ICON_ESCAPE.test(value)
-      ? value
-      : `"${'*'.repeat(Math.max(0, value.length - 2))}"`,
-  );
+/** Reads the CSS once from start to end, so that every part is seen as what the browser sees. */
+function cleanCss(css: string, isValue: boolean): string {
+  let isText = isValue;
+  return css.replace(CSS_TOKEN, (token: string, ...rest: unknown[]) => {
+    const groups = rest.at(-1) as Partial<Record<string, string>>;
+    if (groups.comment !== undefined) return '';
+    if (groups.imported !== undefined) {
+      return `${groups.rule ?? ''}${quote(cleanUrl(groups.imported.slice(1, -1)))}`;
+    }
+    if (groups.url !== undefined) return cleanCssUrl(groups.url);
+    if (groups.broken !== undefined) return '""';
+    if (groups.string !== undefined) {
+      if (isText) return ICON_ESCAPE.test(token) ? token : `"${'*'.repeat(token.length - 2)}"`;
+      // An address can also be a plain string, as in `image-set("a.png" 1x)`.
+      const isSelector = css[Number(rest.at(-3)) - 1] === '=';
+      return !isSelector && /[/?]/.test(token) ? '""' : token;
+    }
+    if (groups.text !== undefined) isText = true;
+    if (groups.end !== undefined) isText = isValue;
+    return token;
+  });
+}
 
 /** Stylesheets: drop image URLs, and mask text that CSS puts on the page. */
 export function sanitizeCss(css: string): string {
-  return stripUrls(stripComments(css)).replace(
-    TEXT_DECLARATION,
-    (_match, property: string, value: string) => property + maskStrings(value),
-  );
+  return cleanCss(css, false);
 }
 
 /** Inline styles and single values, which are more likely to hold live data. */
 export function sanitizeCssValue(value: string): string {
-  return maskStrings(stripUrls(stripComments(value)));
+  return cleanCss(value, true);
 }

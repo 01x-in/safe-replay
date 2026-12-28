@@ -73,6 +73,14 @@ describe('addresses in stylesheets', () => {
     ['an address that never ends', '.a{background:url(https://cdn.test/ZQT'],
     ['an address with an escaped quote', '.a{background:url("/a\\")?token=ZQT")}'],
     ['an import that never ends', '@import "https://cdn.test/a.css?token=ZQT'],
+    ['a comment after a broken string', '.a{content:"x\n}/* ZQT " */.b{color:red}'],
+    ['a string after a broken string', '.a{content:"x\n}.b::after{content:"ZQT"}'],
+    ['the second line of a broken string', '.a{content:"x\nZQT ward"} .b{color:red}'],
+    ['a broken string with another inside', '.a{content:"x\n "a}ZQT" ZQT;color:red}'],
+    ['a string that holds an address', '.a::after{content:"see url(" attr(x) "ZQT) ZQT"}'],
+    ['a string that holds an import', `.a::after{content:"@import 'ZQT' ZQT"}`],
+    ['a string that ends in a backslash', '.a::after{content:"ZQT\\'],
+    ['an address given as a string', '.a{background:image-set("https://cdn.test/ZQT.png" 1x)}'],
     ['a comment', '.a{color:red}/* ZQT */.b{color:red}/* ZQT'],
   ])('cleans %s', (_name, css) => {
     expect(sanitizeCss(css)).not.toContain('ZQT');
@@ -83,6 +91,24 @@ describe('addresses in stylesheets', () => {
     const clean = sanitizeCss(css);
     expect(clean).toContain('.c{color:red}');
     expect(clean).toContain('https://cdn.test/*/a.woff2');
+  });
+
+  it('keeps strings that are not text on the page', () => {
+    const css = `.a[href="/home"]{font-family:"Open Sans";grid-template-areas:"a b"}
+      @font-face{src:url("https://cdn.test/a.woff2") format("woff2")}.b{content:"\\f101"}`;
+    expect(sanitizeCss(css)).toBe(css);
+  });
+
+  it('stays fast on a long run of dashes', () => {
+    const started = performance.now();
+    sanitizeCss('-'.repeat(200_000));
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it('continues after a broken string', () => {
+    expect(sanitizeCss('.a{content:"x\n;color:red}.b{color:blue}')).toBe(
+      '.a{content:"";color:red}.b{color:blue}',
+    );
   });
 
   it('removes comments from inline styles', () => {
