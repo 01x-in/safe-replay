@@ -2,7 +2,13 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { Attachment, Destination, Report } from '@safe-replay/server';
+import {
+  type Attachment,
+  type Destination,
+  type Report,
+  linear,
+  linearViewer,
+} from '@safe-replay/server';
 import { type Browser, type Page, chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type Demo, startDemo } from '../server.ts';
@@ -138,6 +144,63 @@ describe('from the report button to playback', () => {
       expect(text).not.toContain(hidden);
     }
     await Promise.all([chart.close(), viewer.close()]);
+  }, 20_000);
+
+  it('plays from the link in a Linear issue, without access to the app', async () => {
+    const { report, replay } = received[0] ?? {};
+    if (!report || !replay) throw new Error('No report to show');
+    const view = linearViewer({
+      apiKey: 'key',
+      authorizeViewer: () => true,
+      fetch: async () => new Response(new Uint8Array(replay.bytes)),
+    });
+    const host = await startDemo(destination, 0, view);
+    let description = '';
+    const uploadFile = {
+      uploadUrl: 'https://storage.test/put',
+      assetUrl: 'https://uploads.linear.app/a/b/c',
+      headers: [],
+    };
+    await linear({
+      apiKey: 'key',
+      teamId: '9cfb482a-81e3-4154-b5b9-2c805e70a02d',
+      viewerUrl: `${host.url}/view`,
+      async fetch(url, init) {
+        if (url === uploadFile.uploadUrl) return new Response(null);
+        const { query, variables } = JSON.parse(String(init.body));
+        if (query.includes('fileUpload')) {
+          return Response.json({ data: { fileUpload: { success: true, uploadFile } } });
+        }
+        description = variables.input.description;
+        return Response.json({ data: { issueCreate: { success: true, issue: { url: '' } } } });
+      },
+    }).deliver(report, replay);
+    const link = /\[Watch replay\]\(([^)]+)\)/.exec(description)?.[1] ?? '';
+
+    const viewer = await browser.newPage({ viewport: { width: 1100, height: 720 } });
+    viewer.setDefaultTimeout(5_000);
+    const problems: string[] = [];
+    viewer.on('pageerror', (error) => problems.push(error.message));
+    viewer.on('console', (m) => void (m.type() === 'error' && problems.push(m.text())));
+    await viewer.goto(link);
+    const frame = viewer.frameLocator('iframe');
+    await expect.poll(() => frame.getByText('Patient chart').isVisible()).toBe(true);
+    await viewer.getByLabel('Speed').selectOption('4');
+    await viewer.getByRole('button', { name: 'Play' }).click();
+    await expect.poll(() => frame.locator('#notes li').count(), { timeout: 5_000 }).toBe(1);
+    expect(problems).toEqual([]);
+    await shoot(viewer, 'viewer-link');
+
+    // The page shares the app's address, so it must not be able to call the app.
+    const call = await viewer.evaluate(() =>
+      fetch('/').then(
+        () => 'allowed',
+        () => 'blocked',
+      ),
+    );
+    expect(call).toBe('blocked');
+    await viewer.close();
+    host.server.close();
   }, 20_000);
 
   it('says when the replay may contain readable text', async () => {

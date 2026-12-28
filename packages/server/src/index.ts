@@ -1,8 +1,10 @@
 import { type Report, ReportSchema, redactPatterns } from '@safe-replay/core/schema';
+import { problem } from './problem';
 
 export type { Report } from '@safe-replay/core/schema';
 export { type GitHubOptions, github } from './github';
 export { type LinearOptions, linear } from './linear';
+export { type LinearViewerOptions, linearViewer } from './linear-viewer';
 export { type SlackOptions, slack } from './slack';
 
 export interface Attachment {
@@ -31,13 +33,6 @@ export interface HandlerOptions {
   renderReplay?(report: Report, replay: Uint8Array): string | Promise<string>;
   /** Receives the real error. The browser only learns which destination failed. */
   onError?(destination: string, error: unknown): void;
-}
-
-function problem(status: number, title: string, detail: string): Response {
-  return new Response(JSON.stringify({ type: 'about:blank', title, status, detail }), {
-    status,
-    headers: { 'content-type': 'application/problem+json' },
-  });
 }
 
 function parseReport(value: unknown): Report | null {

@@ -1,8 +1,18 @@
 import * as z from 'zod/mini';
 import type { Attachment, Destination, Report } from './index';
+import { LinkSecretSchema } from './linear-viewer';
+import { signLink } from './link';
 import { escapeMarkdown } from './markdown';
 
 const API_URL = 'https://api.linear.app/graphql';
+
+/** Links open in the reader's browser, so plain HTTP is only accepted for local development. */
+function isViewerUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const { protocol, hostname } = new URL(value);
+  const local = hostname === 'localhost' || hostname === '127.0.0.1';
+  return protocol === 'https:' || (protocol === 'http:' && local);
+}
 
 const ConfigSchema = z.object({
   apiKey: z.string().check(z.minLength(1, 'apiKey is empty')),
@@ -11,6 +21,10 @@ const ConfigSchema = z.object({
     z.guid('teamId must be the UUID of the team. For a key such as "ENG", use team'),
   ),
   labelIds: z.optional(z.array(z.guid('labelIds must be label UUIDs'))),
+  viewerUrl: z.optional(
+    z.string().check(z.refine(isViewerUrl, 'viewerUrl must be a full https:// address')),
+  ),
+  linkSecret: LinkSecretSchema,
 });
 
 export interface LinearOptions {
@@ -22,6 +36,13 @@ export interface LinearOptions {
   teamId?: string;
   /** UUIDs of labels to put on each issue. */
   labelIds?: string[];
+  /** Public address of your `linearViewer` route. Adds a "Watch replay" link to each issue. */
+  viewerUrl?: string;
+  /**
+   * Signs the "Watch replay" links, instead of `apiKey`. Set it if the key changes, as OAuth tokens
+   * do, because links stop working when their secret changes. At least 32 characters.
+   */
+  linkSecret?: string;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
@@ -74,10 +95,16 @@ const CREATE_ISSUE = `mutation ($input: IssueCreateInput!) {
   issueCreate(input: $input) { success issue { url } }
 }`;
 
-function describeIssue(report: Report, replay: Attachment, assetUrl: string): string {
+function describeIssue(
+  report: Report,
+  replay: Attachment,
+  assetUrl: string,
+  watchUrl: string | undefined,
+): string {
   const inline = (text: string): string => escapeMarkdown(text.replace(/\s+/g, ' '));
   return [
     escapeMarkdown(report.description),
+    ...(watchUrl ? [`[Watch replay](${watchUrl})`] : []),
     `[${replay.filename}](${assetUrl})`,
     [
       `- Page: ${inline(report.route)}`,
@@ -93,7 +120,7 @@ export function linear(options: LinearOptions): Destination {
   if (!config.success) {
     throw new Error(`linear: ${config.error.issues.map((issue) => issue.message).join('; ')}`);
   }
-  const { apiKey, team, labelIds } = config.data;
+  const { apiKey, team, labelIds, viewerUrl, linkSecret = apiKey } = config.data;
   let teamId = config.data.teamId;
   const send = options.fetch ?? fetch;
 
@@ -175,13 +202,18 @@ export function linear(options: LinearOptions): Destination {
       teamId ??= await findTeam();
       // Upload first: if it fails, no issue exists yet and a retry cannot make a duplicate.
       const assetUrl = await upload(replay);
+      // The viewer page can only show HTML, not raw events.
+      const watchUrl =
+        viewerUrl && replay.contentType === 'text/html'
+          ? await signLink(viewerUrl, assetUrl, linkSecret)
+          : undefined;
       const { issueCreate } = await query(
         CREATE_ISSUE,
         {
           input: {
             teamId,
             title: report.title,
-            description: describeIssue(report, replay, assetUrl),
+            description: describeIssue(report, replay, assetUrl, watchUrl),
             ...(labelIds ? { labelIds } : {}),
           },
         },
