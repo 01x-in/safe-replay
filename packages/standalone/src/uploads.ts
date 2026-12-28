@@ -1,12 +1,12 @@
 /** `dropped`: made room for newer uploads. `broken`: the connection was lost. */
 export type Upload = Blob | 'large' | 'dropped' | 'broken';
 
-/** Roughly what an open connection and each received piece cost, besides their bytes. */
+/** Roughly what an open connection costs, besides the bytes received. */
 const CONNECTION_COST = 16 * 1024;
-const PIECE_COST = 256;
+const FIRST_BUFFER_BYTES = 4 * 1024;
 
 interface Arriving {
-  /** Memory in use, which is more than the bytes received. */
+  /** Memory in use, never more than `maxBytes` and the cost of the connection. */
   cost: number;
   dropped: boolean;
   cancel(): void;
@@ -50,21 +50,29 @@ export function uploadReader(
     const cancel = (): void => void reader.cancel().catch(() => undefined);
     const upload: Arriving = { cost: 0, dropped: false, cancel };
     let size = 0;
-    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    // One buffer, because keeping many tiny pieces would take far more memory than their bytes.
+    let buffer = new Uint8Array(0);
     arriving.add(upload);
     charge(upload, CONNECTION_COST);
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (upload.dropped) return 'dropped';
-        if (done) return new Blob(chunks);
-        size += value.byteLength;
-        if (size > maxBytes) {
+        if (done) return new Blob([buffer.subarray(0, size)]);
+        const end = size + value.byteLength;
+        if (end > maxBytes) {
           cancel();
           return 'large';
         }
-        chunks.push(value);
-        charge(upload, value.byteLength + PIECE_COST);
+        if (end > buffer.byteLength) {
+          const doubled = Math.max(end, buffer.byteLength * 2, FIRST_BUFFER_BYTES);
+          const larger = new Uint8Array(Math.min(doubled, maxBytes));
+          larger.set(buffer);
+          charge(upload, larger.byteLength - buffer.byteLength);
+          buffer = larger;
+        }
+        buffer.set(value, size);
+        size = end;
       }
     } catch {
       return 'broken';

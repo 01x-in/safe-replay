@@ -49,8 +49,11 @@ describe('uploadReader', () => {
     expect(await second).toBeInstanceOf(Blob);
   });
 
-  it('counts what tiny pieces and open connections really cost', async () => {
+  it('lets no single upload push out the others, even in tiny pieces', async () => {
     const read = uploadReader(100_000, 250_000);
+    const other = open(90_000);
+    const waiting = read(other.request);
+    await settle();
     let sent = 0;
     const init: RequestInit & { duplex: 'half' } = {
       method: 'POST',
@@ -58,15 +61,21 @@ describe('uploadReader', () => {
         pull(controller) {
           sent += 1;
           if (sent > 50_000) controller.close();
-          else controller.enqueue(new Uint8Array(1));
+          else controller.enqueue(new Uint8Array([sent % 251]));
         },
       }),
       duplex: 'half',
     };
-    // 50 KB is below the limit for one upload, but 50,000 separate pieces take several megabytes.
-    expect(await read(new Request('http://server/', init))).toBe('dropped');
-    expect(sent).toBeLessThan(5_000);
+    const body = await read(new Request('http://server/', init));
+    if (!(body instanceof Blob)) throw new Error(`The upload was ${body}`);
+    const expected = Uint8Array.from({ length: 50_000 }, (_, index) => (index + 1) % 251);
+    expect(Buffer.from(await body.arrayBuffer()).equals(expected)).toBe(true);
+    other.finish();
+    expect(await waiting).toBeInstanceOf(Blob);
+  });
 
+  it('counts open connections too', async () => {
+    const read = uploadReader(100_000, 250_000);
     const first = read(open(0).request);
     for (let i = 0; i < 50; i++) void read(open(0).request);
     expect(await first).toBe('dropped');
