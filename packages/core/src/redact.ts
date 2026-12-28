@@ -101,19 +101,26 @@ const STRING = `"(?:${ESCAPE}|[^"\\\\\\n\\r\\f])*"|'(?:${ESCAPE}|[^'\\\\\\n\\r\\
 // A string without an end on its line.
 const OPEN_STRING = `"(?:${ESCAPE}|[^"\\\\\\n\\r\\f])*|'(?:${ESCAPE}|[^'\\\\\\n\\r\\f])*`;
 const COMMENT = String.raw`/\*(?:[^*]|\*(?!/))*(?:\*/|$)`;
-const URL_REST = `(?:${STRING})[^)]*|(?:${ESCAPE}|[^)\\\\])*`;
+// Names can be written with escapes: "u\72l" is "url".
+const URL_START = String.raw`(?:\\0{0,4}75\s?|\\?u)(?:\\0{0,4}72\s?|\\?r)(?:\\0{0,4}6c\s?|\\?l)\(\s*`;
+const URL_REST = `(?:(?:${STRING})[^)]*|(?:${ESCAPE}|[^)\\\\])*)`;
+const URL_END = String.raw`(?:\)|$)`;
+// A space after an escaped number belongs to the name: "\63 ontent" is "content".
+const LETTER = `(?:[\\w-]|[^\\x00-\\x7f]|${ESCAPE}|(?<=\\\\[0-9a-f]{1,6})\\s)`;
+// Names with escapes or letters outside ASCII are rare, so they all count as text.
+const TEXT_NAME = `(?:content|--${LETTER}+|[\\w-]*(?:[^\\x00-\\x7f]|${ESCAPE})${LETTER}*)`;
 
 /** Everything in a stylesheet that can hold text or addresses, or decides how to read them. */
 const CSS_TOKEN = new RegExp(
   [
     `(?<comment>${COMMENT})`,
     `(?<rule>@import\\s*)(?<imported>${STRING})`,
-    `url\\(\\s*(?<url>${URL_REST})(?:\\)|$)`,
+    `${URL_START}(?<url>${URL_REST})${URL_END}`,
     `(?<string>${STRING})`,
     // Browsers skip the rest of the declaration after an open string, so this does too.
-    `(?<broken>(?:${OPEN_STRING})(?:${COMMENT}|url\\((?:${URL_REST})(?:\\)|$)|${STRING}|${OPEN_STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
+    `(?<broken>(?:${OPEN_STRING})(?:${COMMENT}|${URL_START}${URL_REST}${URL_END}|${STRING}|${OPEN_STRING}|${ESCAPE}|[^;}"'\\\\])*)`,
+    `(?<text>(?<![\\w-]|[^\\x00-\\x7f]|\\\\[\\s\\S])${TEXT_NAME}(?:\\s|${COMMENT})*:)`,
     ESCAPE,
-    `(?<text>(?<![\\w-])(?:content|--[\\w-]+)(?:\\s|${COMMENT})*:)`,
     '(?<end>[;}])',
   ].join('|'),
   'gi',
