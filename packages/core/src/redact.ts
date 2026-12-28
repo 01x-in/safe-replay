@@ -165,8 +165,8 @@ const CSS_TOKEN = new RegExp(
 );
 const COMMENTS = new RegExp(COMMENT, 'g');
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
-/** Everything up to the next `{`, `}` or `;` that is not inside a string, comment or escape. */
-const PART = `(?:[^{};"'/\\\\]+|${COMMENT}|${STRING}|${ESCAPE}|["'/])*`;
+/** Finds the next `{`, `}` or `;`, and passes over the places where they mean nothing. */
+const PART_END = `${URL_START}${URL_REST}${URL_END}|${COMMENT}|${STRING}|${OPEN_STRING}|${ESCAPE}|(?<stop>[{};])`;
 const HEX_COLOR = /^(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
@@ -211,9 +211,11 @@ function cleanCss(css: string, isValue: boolean): string {
     if (!isNumber && !(input[start - 1] === '#' && HEX_COLOR.test(name))) return false;
     // Names stand before a `{`, values before a `;` or `}`. Each part is searched only once.
     if (nextEnd < end) {
-      const part = new RegExp(PART, 'y');
-      part.lastIndex = end;
-      nextEnd = end + (part.exec(input)?.[0].length ?? 0);
+      const partEnd = new RegExp(PART_END, 'gi');
+      partEnd.lastIndex = end;
+      let match = partEnd.exec(input);
+      while (match && match.groups?.stop === undefined) match = partEnd.exec(input);
+      nextEnd = match?.index ?? input.length;
     }
     // A stylesheet can arrive in pieces, so the `{` may still follow.
     if (nextEnd >= input.length) return isValue;
