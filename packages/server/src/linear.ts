@@ -97,15 +97,14 @@ const CREATE_ISSUE = `mutation ($input: IssueCreateInput!) {
 
 function describeIssue(
   report: Report,
-  replay: Attachment,
-  assetUrl: string,
   watchUrl: string | undefined,
+  file?: { name: string; url: string },
 ): string {
   const inline = (text: string): string => escapeMarkdown(text.replace(/\s+/g, ' '));
   return [
     escapeMarkdown(report.description),
     ...(watchUrl ? [`[Watch replay](${watchUrl})`] : []),
-    `[${replay.filename}](${assetUrl})`,
+    ...(file ? [`[${file.name}](${file.url})`] : []),
     [
       `- Page: ${inline(report.route)}`,
       `- Reported: ${new Date(report.capturedAt).toISOString()}`,
@@ -201,12 +200,15 @@ export function linear(options: LinearOptions): Destination {
     async deliver(report, replay) {
       teamId ??= await findTeam();
       // Upload first: if it fails, no issue exists yet and a retry cannot make a duplicate.
-      const assetUrl = await upload(replay);
+      const file =
+        'bytes' in replay
+          ? { name: replay.filename, url: await upload(replay), type: replay.contentType }
+          : undefined;
       // The viewer page can only show HTML, not raw events.
       const watchUrl =
         replay.watchUrl ??
-        (viewerUrl && replay.contentType === 'text/html'
-          ? await signLink(viewerUrl, assetUrl, linkSecret)
+        (viewerUrl && file?.type === 'text/html'
+          ? await signLink(viewerUrl, file.url, linkSecret)
           : undefined);
       const { issueCreate } = await query(
         CREATE_ISSUE,
@@ -214,7 +216,7 @@ export function linear(options: LinearOptions): Destination {
           input: {
             teamId,
             title: report.title,
-            description: describeIssue(report, replay, assetUrl, watchUrl),
+            description: describeIssue(report, watchUrl, file),
             ...(labelIds ? { labelIds } : {}),
           },
         },

@@ -62,7 +62,9 @@ download it and open it in a browser. It adds about 300 KB to each report.
 To keep a copy in your own storage, pass `saveReplay`. It receives the report and the file, and
 returns the address where your team can watch it. Issues and messages then get a **Watch replay**
 link. Protect that address with your own login, and answer with `replayPage(html)`, which adds the
-security headers.
+security headers. Add `linkOnly: true` to send trackers only the text and that link, so the replay
+itself never leaves your infrastructure. Slack then needs the `chat:write` scope instead of
+`files:write`, and GitHub needs no `replayRepo`.
 
 ### Linear
 

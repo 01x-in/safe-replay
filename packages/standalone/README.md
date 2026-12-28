@@ -29,6 +29,7 @@ REPORT_AUTH_URL=http://api:8000/safe-replay/can-report
 
 # Keep replays here, and let your team watch them
 DATA_DIR=/data
+LINK_ONLY=true
 PUBLIC_URL=https://replays.example.com
 VIEWER_PASSWORD=
 
@@ -43,9 +44,10 @@ LINEAR_TEAM=ENG
 | `REPORT_AUTH_URL` | The route from step 1, as the container reaches it |
 | `DATA_DIR` | Folder for replays. Use `/data` and mount a volume there |
 | `RETENTION_DAYS` | Replays older than this are deleted. Default 30. `0` keeps them until you delete them |
+| `LINK_ONLY` | `true` sends Linear, Slack and GitHub only the text and the link. The replay stays on this server |
 | `LINEAR_API_KEY`, `LINEAR_TEAM` | Create Linear issues. `LINEAR_TEAM` is needed only if you are in several teams |
-| `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | Send to Slack |
-| `GITHUB_REPLAY_TOKEN`, `GITHUB_ISSUE_REPO`, `GITHUB_REPLAY_REPO` | Create GitHub issues |
+| `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | Send to Slack. The bot needs `files:write`, or `chat:write` with `LINK_ONLY` |
+| `GITHUB_REPLAY_TOKEN`, `GITHUB_ISSUE_REPO`, `GITHUB_REPLAY_REPO` | Create GitHub issues. `GITHUB_REPLAY_REPO` is not needed with `LINK_ONLY` |
 | `PUBLIC_URL` | Address of this container, as your team's browsers reach it. Open it to see the list |
 | `VIEWER_PASSWORD` | One password for your team, at least 16 characters. The browser asks for it |
 | `VIEWER_AUTH_URL` | Instead of a password: a route like step 1 that allows only people who may watch |
@@ -116,8 +118,10 @@ Slack and GitHub get no link.
 
 - Replays are kept in a folder. A mounted network drive works too. S3 and similar storage are not
   supported yet.
-- The tracker still gets its own copy of `replay.html`. Deleting a replay here does not remove that
-  copy, and neither does `RETENTION_DAYS`.
+- Without `LINK_ONLY=true`, the tracker gets its own copy of `replay.html`. Deleting a replay here does
+  not remove that copy, and neither does `RETENTION_DAYS`.
+- With `LINK_ONLY=true`, the title and details that the user typed still go to the tracker. If the
+  replay cannot be saved here, nothing is sent and the user is asked to try again.
 - Replays are masked but not encrypted on disk. Use an encrypted volume if your rules need it.
 
 - `VIEWER_PASSWORD` is shared by everyone, and wrong guesses are not limited. Use a long random one.

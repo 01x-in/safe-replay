@@ -150,6 +150,47 @@ describe('pages', () => {
     expect((await get(`/replays/${'a'.repeat(32)}`)).status).toBe(404);
   });
 
+  it('keeps the replay off the tracker with LINK_ONLY', async () => {
+    const sent: { url: string; body: string }[] = [];
+    const settings = readSettings({
+      ...env,
+      LINK_ONLY: 'true',
+      GITHUB_REPLAY_TOKEN: 'token',
+      GITHUB_ISSUE_REPO: 'a/b',
+    });
+    const handle = createApp(settings, {
+      async fetch(url, init) {
+        if (url.startsWith('http://api.test/')) return new Response(null, { status: 204 });
+        sent.push({ url, body: String(init.body) });
+        return Response.json({ html_url: 'https://github.com/a/b/issues/1' });
+      },
+      log: () => undefined,
+      store,
+    });
+    const body = new FormData();
+    body.set('report', JSON.stringify(report));
+    body.set('replay', new Blob([gzipSync('[]')]));
+    const headers = { origin: 'https://app.test' };
+    const response = await handle(
+      new Request('http://server/report', { method: 'POST', body, headers }),
+    );
+    expect(response.status).toBe(201);
+    expect(sent.map(({ url }) => url)).toEqual(['https://api.github.com/repos/a/b/issues']);
+    const [saved] = await store.list();
+    expect(sent[0]?.body).toContain(`https://replays.test/base/replays/${saved?.id}`);
+  });
+
+  it('checks the LINK_ONLY setting', () => {
+    expect(readSettings(env).linkOnly).toBe(false);
+    expect(readSettings({ ...env, LINK_ONLY: 'false' }).linkOnly).toBe(false);
+    // A typing mistake must not silently send files.
+    expect(() => readSettings({ ...env, LINK_ONLY: 'yes' })).toThrow('LINK_ONLY');
+    const linear = { ...env, LINEAR_API_KEY: 'key', LINK_ONLY: 'true' };
+    expect(() => readSettings({ ...linear, DATA_DIR: '' })).toThrow('DATA_DIR');
+    const github = { GITHUB_REPLAY_TOKEN: 't', GITHUB_ISSUE_REPO: 'a/b' };
+    expect(() => readSettings({ ...env, ...github })).toThrow('GITHUB_REPLAY_REPO');
+  });
+
   it('checks the settings', () => {
     expect(readSettings(env).files).toEqual({ folder: '/data', keepDays: 30 });
     expect(readSettings({ ...env, RETENTION_DAYS: '0' }).files?.keepDays).toBe(0);

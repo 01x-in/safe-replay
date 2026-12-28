@@ -11,7 +11,7 @@ const ConfigSchema = z.object({
 });
 
 export interface SlackOptions {
-  /** Bot token with the `files:write` scope. */
+  /** Bot token with the `files:write` scope, or `chat:write` with `linkOnly`. */
   token: string;
   /** ID of the channel that receives the reports. The app must be a member of it. */
   channelId: string;
@@ -20,7 +20,7 @@ export interface SlackOptions {
 
 const FailureSchema = z.object({ ok: z.literal(false), error: z.string() });
 const UploadSchema = z.object({ ok: z.literal(true), upload_url: z.string(), file_id: z.string() });
-const CompleteSchema = z.object({ ok: z.literal(true) });
+const SentSchema = z.object({ ok: z.literal(true) });
 
 /** Slack reads `<...>` as mentions and links, so typed text could otherwise notify a channel. */
 function escapeText(text: string): string {
@@ -92,6 +92,12 @@ export function slack(options: SlackOptions): Destination {
   return {
     name: 'slack',
     async deliver(report, replay) {
+      const text = describeReport(report, replay.watchUrl);
+      if (!('bytes' in replay)) {
+        const fields = { channel: channelId, text, unfurl_links: 'false', unfurl_media: 'false' };
+        await call('chat.postMessage', fields, SentSchema);
+        return {};
+      }
       const id = await upload(replay);
       // Nothing appears in Slack until this call, so a failed upload leaves no half-made message.
       await call(
@@ -99,9 +105,9 @@ export function slack(options: SlackOptions): Destination {
         {
           files: JSON.stringify([{ id, title: replay.filename }]),
           channel_id: channelId,
-          initial_comment: describeReport(report, replay.watchUrl),
+          initial_comment: text,
         },
-        CompleteSchema,
+        SentSchema,
       );
       return {};
     },

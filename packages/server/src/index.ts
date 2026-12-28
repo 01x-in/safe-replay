@@ -16,10 +16,15 @@ export interface Attachment {
   watchUrl?: string;
 }
 
+/** What destinations receive with `linkOnly`: there is no file, so none can be passed on. */
+export interface ReplayLink {
+  watchUrl: string;
+}
+
 /** Anything that can take a JSON report and one file: a tracker, a chat channel, your API. */
 export interface Destination {
   name: string;
-  deliver(report: Report, replay: Attachment): Promise<{ url?: string }>;
+  deliver(report: Report, replay: Attachment | ReplayLink): Promise<{ url?: string }>;
 }
 
 export interface HandlerOptions {
@@ -39,6 +44,11 @@ export interface HandlerOptions {
    * issue or message then links to it. If this fails, the report is still sent, without the link.
    */
   saveReplay?(report: Report, replay: Attachment): Promise<string>;
+  /**
+   * Destinations get the text and the address from `saveReplay`, but never the replay itself. If
+   * saving fails, nothing is sent and the user is asked to try again.
+   */
+  linkOnly?: boolean;
   /** Receives the real error. The browser only learns which destination failed. */
   onError?(destination: string, error: unknown): void;
 }
@@ -98,6 +108,9 @@ async function checkGzip(
 export function createReportHandler(
   options: HandlerOptions,
 ): (request: Request) => Promise<Response> {
+  if (options.linkOnly && !options.saveReplay) {
+    throw new Error('linkOnly needs saveReplay, or nobody could watch the replay');
+  }
   const maxReplayBytes = options.maxReplayBytes ?? 10 * 1024 * 1024;
   const maxExpandedBytes = options.maxExpandedBytes ?? 100 * 1024 * 1024;
 
@@ -155,14 +168,18 @@ export function createReportHandler(
       options.onError?.('saveReplay', error);
       return undefined;
     });
-    const attachment: Attachment = watchUrl ? { ...rendered, watchUrl } : rendered;
+    let replay: Attachment | ReplayLink = watchUrl ? { ...rendered, watchUrl } : rendered;
+    if (options.linkOnly) {
+      if (!watchUrl) return problem(502, 'Delivery failed', 'The replay could not be saved.');
+      replay = { watchUrl };
+    }
 
     const delivered: { name: string; url?: string }[] = [];
     const failed: { name: string }[] = [];
     await Promise.all(
       options.destinations.map(async (destination) => {
         try {
-          const result = await destination.deliver(safeReport, attachment);
+          const result = await destination.deliver(safeReport, replay);
           delivered.push({ name: destination.name, ...result });
         } catch (error) {
           failed.push({ name: destination.name });
@@ -185,7 +202,7 @@ export interface WebhookOptions {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
-/** Posts multipart form data: a `report` JSON field and a `replay` file. */
+/** Posts multipart form data: a `report` JSON field, a `replay` file and, if saved, a `watchUrl`. */
 export function webhook(options: WebhookOptions): Destination {
   const send = options.fetch ?? fetch;
   return {
@@ -193,11 +210,14 @@ export function webhook(options: WebhookOptions): Destination {
     async deliver(report, replay) {
       const body = new FormData();
       body.set('report', JSON.stringify(report));
-      body.set(
-        'replay',
-        new Blob([new Uint8Array(replay.bytes)], { type: replay.contentType }),
-        replay.filename,
-      );
+      if (replay.watchUrl) body.set('watchUrl', replay.watchUrl);
+      if ('bytes' in replay) {
+        body.set(
+          'replay',
+          new Blob([new Uint8Array(replay.bytes)], { type: replay.contentType }),
+          replay.filename,
+        );
+      }
       const response = await send(options.url, {
         method: 'POST',
         body,

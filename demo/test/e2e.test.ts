@@ -23,7 +23,7 @@ let failNext = true;
 const received: { report: Report; replay: Attachment }[] = [];
 const destination: Destination = {
   name: 'test',
-  async deliver(report, replay) {
+  async deliver(report, replay: Attachment) {
     if (failNext) {
       failNext = false;
       throw new Error('first delivery fails on purpose');

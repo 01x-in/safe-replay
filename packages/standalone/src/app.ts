@@ -55,6 +55,7 @@ export function createApp(
       ? {
           saveReplay: async (details, replay) =>
             `${viewer.publicUrl}/replays/${await store.save(details, replay.bytes)}`,
+          linkOnly: settings.linkOnly,
         }
       : {}),
     onError: (name, error) => log(`${name} failed for a report`, error),

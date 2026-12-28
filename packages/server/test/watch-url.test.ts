@@ -51,7 +51,7 @@ describe('saveReplay', () => {
       destinations: [
         {
           name: 'test',
-          async deliver(_report, file) {
+          async deliver(_report, file: Attachment) {
             received.push(file);
             return {};
           },
@@ -72,7 +72,7 @@ describe('saveReplay', () => {
       destinations: [
         {
           name: 'test',
-          async deliver(_report, file) {
+          async deliver(_report, file: Attachment) {
             received = file;
             return {};
           },

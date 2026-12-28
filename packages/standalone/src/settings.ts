@@ -29,6 +29,9 @@ const EnvSchema = z.object({
   RETENTION_DAYS: text.check(
     z.refine((value) => !value || /^\d{1,5}$/.test(value), 'must be a number of days'),
   ),
+  LINK_ONLY: text.check(
+    z.refine((value) => !value || /^(true|false)$/.test(value), 'must be true or false'),
+  ),
   LINEAR_API_KEY: text,
   LINEAR_TEAM: text,
   SLACK_BOT_TOKEN: text,
@@ -46,7 +49,9 @@ export interface Settings {
   reportAuthUrl: string;
   linear?: { apiKey: string; team?: string; linkSecret?: string };
   slack?: { token: string; channelId: string };
-  github?: { token: string; repo: string; replayRepo: string };
+  github?: { token: string; repo: string; replayRepo?: string };
+  /** Trackers get a link to this server, never the replay itself. */
+  linkOnly: boolean;
   /** Present when replays are kept here. `keepDays: 0` keeps them until someone deletes them. */
   files?: { folder: string; keepDays: number };
   /** Present when the team can watch replays on this server. */
@@ -78,7 +83,16 @@ export function readSettings(source: Record<string, string | undefined>): Settin
     return true;
   };
   const slack = together(['SLACK_BOT_TOKEN', 'SLACK_CHANNEL_ID']);
-  const github = together(['GITHUB_REPLAY_TOKEN', 'GITHUB_ISSUE_REPO', 'GITHUB_REPLAY_REPO']);
+  const linkOnly = env.LINK_ONLY === 'true';
+  // GitHub needs a second repository only for the files.
+  const github = together([
+    'GITHUB_REPLAY_TOKEN',
+    'GITHUB_ISSUE_REPO',
+    ...(linkOnly ? [] : (['GITHUB_REPLAY_REPO'] as const)),
+  ]);
+  if (linkOnly && !env.DATA_DIR) {
+    problems.push('LINK_ONLY needs DATA_DIR, because the replay is then kept only on this server');
+  }
   if (!env.LINEAR_API_KEY && !slack && !github && !env.DATA_DIR) {
     problems.push(
       'set LINEAR_API_KEY, the Slack or GitHub settings, or DATA_DIR, to say where reports go',
@@ -114,6 +128,7 @@ export function readSettings(source: Record<string, string | undefined>): Settin
     port: Number(env.PORT ?? 8080),
     origins: origins.filter((origin) => origin !== null),
     reportAuthUrl: env.REPORT_AUTH_URL ?? '',
+    linkOnly,
     ...(env.LINEAR_API_KEY
       ? {
           linear: {
@@ -131,7 +146,7 @@ export function readSettings(source: Record<string, string | undefined>): Settin
           github: {
             token: env.GITHUB_REPLAY_TOKEN ?? '',
             repo: env.GITHUB_ISSUE_REPO ?? '',
-            replayRepo: env.GITHUB_REPLAY_REPO ?? '',
+            ...(env.GITHUB_REPLAY_REPO ? { replayRepo: env.GITHUB_REPLAY_REPO } : {}),
           },
         }
       : {}),

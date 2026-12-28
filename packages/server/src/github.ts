@@ -11,7 +11,7 @@ const repoName = (option: string): z.ZodMiniString =>
 const ConfigSchema = z.object({
   token: z.string().check(z.minLength(1, 'token is empty')),
   repo: repoName('repo'),
-  replayRepo: repoName('replayRepo'),
+  replayRepo: z.optional(repoName('replayRepo')),
   labels: z.optional(z.array(z.string())),
 });
 
@@ -20,8 +20,8 @@ export interface GitHubOptions {
   token: string;
   /** Repository that receives the issues, as `owner/name`. */
   repo: string;
-  /** Private repository that stores the replay files, as `owner/name`. */
-  replayRepo: string;
+  /** Private repository that stores the replay files, as `owner/name`. Not used with `linkOnly`. */
+  replayRepo?: string;
   labels?: string[];
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
@@ -45,12 +45,16 @@ function literal(text: string): string {
   return escapeMarkdown(text.replace(/&/g, '&amp;')).replace(/[@#]/g, '$&&#8203;');
 }
 
-function describeIssue(report: Report, replay: Attachment, fileUrl: string): string {
+function describeIssue(
+  report: Report,
+  watchUrl: string | undefined,
+  file?: { name: string; url: string },
+): string {
   const inline = (text: string): string => literal(text.replace(/\s+/g, ' '));
   return [
     literal(report.description),
-    ...(replay.watchUrl ? [`[Watch replay](${replay.watchUrl})`] : []),
-    `[${replay.filename}](${fileUrl}) (download it, then open it in a browser)`,
+    ...(watchUrl ? [`[Watch replay](${watchUrl})`] : []),
+    ...(file ? [`[${file.name}](${file.url}) (download it, then open it in a browser)`] : []),
     [
       `- Page: ${inline(report.route)}`,
       `- Reported: ${new Date(report.capturedAt).toISOString()}`,
@@ -98,6 +102,16 @@ export function github(options: GitHubOptions): Destination {
   }
 
   async function save(replay: Attachment): Promise<string> {
+    if (!replayRepo) throw new Error('github: set replayRepo, the private repo for replay files');
+    // Checked every time: a repository can be made public after this was set up.
+    const { visibility } = await read(
+      await request('GET', replayRepo),
+      `check ${replayRepo}`,
+      RepoSchema,
+    );
+    if (visibility !== 'private') {
+      throw new Error(`${replayRepo} is ${visibility}. Replays are only saved to a private repo.`);
+    }
     const path = `${replayRepo}/contents/replays/${crypto.randomUUID()}/${replay.filename}`;
     const body = { message: 'Add replay', content: toBase64(replay.bytes) };
     let response = await request('PUT', path, body);
@@ -114,20 +128,12 @@ export function github(options: GitHubOptions): Destination {
   return {
     name: 'github',
     async deliver(report, replay) {
-      // Checked every time: a repository can be made public after this was set up.
-      const { visibility } = await read(
-        await request('GET', replayRepo),
-        `check ${replayRepo}`,
-        RepoSchema,
-      );
-      if (visibility !== 'private') {
-        throw new Error(`${replayRepo} is ${visibility}. Replays are only saved to a private repo.`);
-      }
-      const fileUrl = await save(replay);
+      const file =
+        'bytes' in replay ? { name: replay.filename, url: await save(replay) } : undefined;
       const issue = await read(
         await request('POST', `${repo}/issues`, {
           title: report.title,
-          body: describeIssue(report, replay, fileUrl),
+          body: describeIssue(report, replay.watchUrl, file),
           ...(labels ? { labels } : {}),
         }),
         'create the issue',

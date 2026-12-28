@@ -3,6 +3,7 @@ import { type IncomingMessage, type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import {
+  type Attachment,
   type Destination,
   createReportHandler,
   github,
@@ -133,7 +134,7 @@ function logDelivery(destination: Destination): Destination {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const saveToDisk: Destination = {
     name: 'disk',
-    async deliver(_report, replay) {
+    async deliver(_report, replay: Attachment) {
       const file = here(`./reports/${Date.now()}-${replay.filename}`);
       await mkdir(here('./reports'), { recursive: true });
       await writeFile(file, replay.bytes);
