@@ -203,6 +203,10 @@ describe('addresses in stylesheets', () => {
     '#a1234567/*;*/{color:red}',
     '#a1234567 .x\\;y{color:red}',
     '.a{color:red}#a1234567 ',
+    '.a{background:#00000000 url(/assets/*/x.png)}#a1234567{color:red/*x*/;}',
+    '#a1234567[title="bad\n"]{}.x{content:"hi"}',
+    '#a1234567[title="bad\n"]{}.x{content:"hi"}\n}',
+    "#a1234567[title='bad\n]{}.x{content:'hi'};",
     '.a{background:#00000000 url(/*.png)}#a1234567{color:red}.b{background:url(*/x);}',
     '.a{color:#00000000 "/*\n}#a1234567{color:red}.b{margin:0 */;}',
   ])(

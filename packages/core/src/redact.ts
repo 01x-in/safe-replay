@@ -166,7 +166,7 @@ const CSS_TOKEN = new RegExp(
 const COMMENTS = new RegExp(COMMENT, 'g');
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
 /** Finds the next `{`, `}` or `;`, and passes over the places where they mean nothing. */
-const PART_END = `${URL_START}${URL_REST}${URL_END}|${COMMENT}|${STRING}|${OPEN_STRING}|${ESCAPE}|(?<stop>[{};])`;
+const PART_END = `${URL_START}${URL_REST}${URL_END}|${COMMENT}|${STRING}|(?<open>${OPEN_STRING})|${ESCAPE}|(?<stop>[{};])`;
 const HEX_COLOR = /^(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
@@ -203,6 +203,7 @@ function cleanCss(css: string, isValue: boolean): string {
   // Browsers also start by turning every kind of line end into the same one.
   const input = css.replace(/\r\n?|\f/g, '\n');
   let nextEnd = -1;
+  let isBeforeEnd = false;
   /** In `a{color:#12345678}` the digits are a color, in `#a1234567{}` they are a name. */
   const isColorOrNumber = (name: string, start: number): boolean => {
     const end = start + name.length;
@@ -214,12 +215,16 @@ function cleanCss(css: string, isValue: boolean): string {
       const partEnd = new RegExp(PART_END, 'gi');
       partEnd.lastIndex = end;
       let match = partEnd.exec(input);
-      while (match && match.groups?.stop === undefined) match = partEnd.exec(input);
+      let isClear = true;
+      while (match && match.groups?.stop === undefined) {
+        if (match.groups?.open !== undefined) isClear = false;
+        match = partEnd.exec(input);
+      }
       nextEnd = match?.index ?? input.length;
+      // After an open string, or when a stylesheet arrives in pieces, it can still be a name.
+      isBeforeEnd = match ? match[0] !== '{' && (isClear || isValue) : isValue;
     }
-    // A stylesheet can arrive in pieces, so the `{` may still follow.
-    if (nextEnd >= input.length) return isValue;
-    return input[nextEnd] !== '{';
+    return isBeforeEnd;
   };
   return input.replace(CSS_TOKEN, (token: string, ...rest: unknown[]) => {
     const groups = rest.at(-1) as Partial<Record<string, string>>;
