@@ -32,9 +32,6 @@ const EnvSchema = z.object({
   VIEWER_PASSWORD: text.check(
     z.refine((value) => !value || value.length >= 16, 'must have at least 16 characters'),
   ),
-  LINK_SECRET: text.check(
-    z.refine((value) => !value || value.length >= 32, 'must have at least 32 characters'),
-  ),
   DATA_DIR: text,
   RETENTION_DAYS: text.check(
     z.refine((value) => !value || /^\d{1,5}$/.test(value), 'must be a number of days'),
@@ -61,7 +58,7 @@ export interface Settings {
   origins: string[];
   /** Who may report: everyone, up to a limit, or whoever the team's own backend allows. */
   reports: { authUrl: string } | { perMinute: number };
-  linear?: { apiKey: string; team?: string; linkSecret?: string };
+  linear?: { apiKey: string; team?: string };
   slack?: { token: string; channelId: string };
   github?: { token: string; repo: string; replayRepo?: string };
   /** Trackers get a link to this server, never the replay itself. */
@@ -135,8 +132,8 @@ export function readSettings(source: Record<string, string | undefined>): Settin
   if (!env.PUBLIC_URL && (authUrl || password || env.DATA_DIR)) {
     problems.push('PUBLIC_URL is missing. It is the address where your team opens this server');
   }
-  if (env.PUBLIC_URL && !env.LINEAR_API_KEY && !env.DATA_DIR) {
-    problems.push('PUBLIC_URL needs DATA_DIR, or LINEAR_API_KEY, to have replays to show');
+  if (env.PUBLIC_URL && !env.DATA_DIR) {
+    problems.push('PUBLIC_URL needs DATA_DIR, to have replays to show');
   }
   if (problems.length > 0) throw new Error(`Settings:\n- ${problems.join('\n- ')}`);
 
@@ -157,7 +154,6 @@ export function readSettings(source: Record<string, string | undefined>): Settin
           linear: {
             apiKey: env.LINEAR_API_KEY,
             ...(env.LINEAR_TEAM ? { team: env.LINEAR_TEAM } : {}),
-            ...(env.LINK_SECRET ? { linkSecret: env.LINK_SECRET } : {}),
           },
         }
       : {}),

@@ -2,15 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { type IncomingMessage, type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import {
-  type Attachment,
-  type Destination,
-  createReportHandler,
-  github,
-  linear,
-  linearViewer,
-  slack,
-} from '@safe-replay/server';
+import { type Attachment, type Destination, createReportHandler, github, linear, slack } from '@safe-replay/server';
 import { replayToHtml } from '@safe-replay/viewer';
 import { build } from 'esbuild';
 
@@ -31,11 +23,7 @@ async function toRequest(incoming: IncomingMessage, origin: string): Promise<Req
   });
 }
 
-export async function startDemo(
-  destination: Destination,
-  port = 0,
-  view?: (request: Request) => Promise<Response>,
-): Promise<Demo> {
+export async function startDemo(destination: Destination, port = 0): Promise<Demo> {
   const bundle = await build({
     entryPoints: [here('./client.ts')],
     bundle: true,
@@ -69,10 +57,6 @@ export async function startDemo(
       const response = await handle(await toRequest(incoming, origin));
       outgoing.writeHead(response.status, Object.fromEntries(response.headers));
       outgoing.end(await response.text());
-    } else if (view && incoming.url?.startsWith('/view?')) {
-      const response = await view(await toRequest(incoming, origin));
-      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-      outgoing.end(await response.text());
     } else if (incoming.url === '/client.js') {
       outgoing.writeHead(200, { 'content-type': 'text/javascript' }).end(client);
     } else {
@@ -95,14 +79,10 @@ function readSettings<K extends string>(...names: K[]): Record<K, string> | null
 }
 
 /** The services whose settings are present in the environment. */
-export function configuredDestinations(viewerUrl?: string): Destination[] {
+export function configuredDestinations(): Destination[] {
   const found: Destination[] = [];
   const { LINEAR_API_KEY: apiKey, LINEAR_TEAM: team } = process.env;
-  if (apiKey) {
-    found.push(
-      linear({ apiKey, ...(team ? { team } : {}), ...(viewerUrl ? { viewerUrl } : {}) }),
-    );
-  }
+  if (apiKey) found.push(linear({ apiKey, ...(team ? { team } : {}) }));
   const forSlack = readSettings('SLACK_BOT_TOKEN', 'SLACK_CHANNEL_ID');
   if (forSlack) {
     found.push(slack({ token: forSlack.SLACK_BOT_TOKEN, channelId: forSlack.SLACK_CHANNEL_ID }));
@@ -142,18 +122,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       return {};
     },
   };
-  const port = 4173;
-  const [configured, another] = configuredDestinations(`http://127.0.0.1:${port}/view`);
+  const [configured, another] = configuredDestinations();
   if (another) throw new Error('The demo sends to one place. Set up only one service.');
   const destination = configured ? logDelivery(configured) : saveToDisk;
-  const apiKey = process.env['LINEAR_API_KEY'];
-  const view = apiKey
-    ? linearViewer({
-        apiKey,
-        authorizeViewer: () => true, // Demo only: this server answers only on this computer.
-        onError: (error) => console.error('viewer', error),
-      })
-    : undefined;
-  const { url } = await startDemo(destination, port, view);
+  const { url } = await startDemo(destination, 4173);
   console.log(`Demo running at ${url} (reports go to: ${destination.name})`);
 }

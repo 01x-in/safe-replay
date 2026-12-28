@@ -1,6 +1,10 @@
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app';
+import { type Store, folderStore } from '../src/files';
 import { readSettings } from '../src/settings';
 
 const origin = 'https://app.test';
@@ -16,6 +20,7 @@ const withViewer = {
   ...base,
   PUBLIC_URL: 'https://replays.test/base/',
   VIEWER_PASSWORD: password,
+  DATA_DIR: '/data',
 };
 
 interface Call {
@@ -30,7 +35,6 @@ function world(auth: () => Response | Promise<Response> = () => new Response('{}
   const send = async (url: string, init: RequestInit): Promise<Response> => {
     calls.push({ url, init });
     if (url.startsWith('http://api.test/')) return auth();
-    if (url === assetUrl) return new Response('<p>replay</p>');
     if (url === 'https://storage.test/put') return new Response(null);
     const { query, variables } = JSON.parse(String(init.body));
     if (query.includes('fileUpload')) {
@@ -65,8 +69,12 @@ function report(headers: Record<string, string> = { origin }): Request {
   return new Request('http://server/report', { method: 'POST', body, headers });
 }
 
-const app = (env: Record<string, string>, send: ReturnType<typeof world>['send']) =>
-  createApp(readSettings(env), { fetch: send, log: () => undefined });
+const app = (env: Record<string, string>, send: ReturnType<typeof world>['send'], store?: Store) =>
+  createApp(readSettings(env), {
+    fetch: send,
+    log: () => undefined,
+    ...(store ? { store } : {}),
+  });
 const basic = (value: string): string => `Basic ${btoa(`team:${value}`)}`;
 /** What the server receives after the team's proxy removed the public address. */
 const inside = (link: string): string => link.replace('https://replays.test/base', 'http://server');
@@ -126,22 +134,24 @@ describe('reports', () => {
   });
 });
 
-describe('viewer', () => {
+describe('the Watch replay link in a Linear issue', () => {
   async function ready(env: Record<string, string> = withViewer, auth?: () => Response) {
+    const store = await folderStore(await mkdtemp(join(tmpdir(), 'safe-replay-')));
     const outside = world();
-    await app(env, outside.send)(report());
+    await app(env, outside.send, store)(report());
     const later = world(auth);
-    return { link: outside.link(), handle: app(env, later.send), calls: later.calls };
+    return { link: outside.link(), handle: app(env, later.send, store), calls: later.calls };
   }
   const open = (link: string, headers: Record<string, string> = {}): Request =>
     new Request(inside(link), { headers });
 
-  it('links to the public address and plays with the password', async () => {
-    const { link, handle } = await ready();
-    expect(link).toMatch(/^https:\/\/replays\.test\/base\/view\?file=/);
+  it('opens the copy on this server, without contacting Linear', async () => {
+    const { link, handle, calls } = await ready();
+    expect(link).toMatch(/^https:\/\/replays\.test\/base\/replays\/[0-9a-f]{32}$/);
     const response = await handle(open(link, { authorization: basic(password) }));
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe('<p>replay</p>');
+    expect(await response.text()).toContain('id="replay-data"');
+    expect(calls).toHaveLength(0);
   });
 
   it('asks for the password, and refuses a wrong one', async () => {
@@ -176,7 +186,7 @@ describe('viewer', () => {
     const handle = app(base, send);
     await handle(report());
     expect(link()).toBe('');
-    expect((await handle(new Request('http://server/view'))).status).toBe(404);
+    expect((await handle(new Request('http://server/replays/x'))).status).toBe(404);
   });
 });
 
@@ -196,6 +206,7 @@ describe('settings', () => {
     ['an origin with a path', { ALLOWED_ORIGINS: 'https://a.test/x' }, 'ALLOWED_ORIGINS'],
     ['half of Slack', { SLACK_BOT_TOKEN: 'secret-token' }, 'SLACK_CHANNEL_ID'],
     ['a page without a check', { PUBLIC_URL: 'https://r.test' }, 'VIEWER_PASSWORD'],
+    ['a page without storage', { ...withViewer, DATA_DIR: '' }, 'DATA_DIR'],
     ['a check without a page', { VIEWER_PASSWORD: password }, 'PUBLIC_URL'],
     ['a short password', { ...withViewer, VIEWER_PASSWORD: 'secret-token' }, 'VIEWER_PASSWORD'],
     [

@@ -42,7 +42,6 @@ LINK_ONLY=true
 | `PUBLIC_URL` | Address of this container, as your team's browsers reach it. Open it to see the list |
 | `VIEWER_USER`, `VIEWER_PASSWORD` | One login that your team shares. The password needs at least 16 characters. Without `VIEWER_USER`, any user name works |
 | `VIEWER_AUTH_URL` | Instead of a password: a route in your backend that answers 2xx only for people who may watch |
-| `LINK_SECRET` | Without `DATA_DIR` only: signs the links instead of the Linear key, so they survive a key change. At least 32 characters |
 | `PORT` | Default 8080 |
 
 The container stops at startup and lists every problem if the settings are incomplete.
@@ -113,9 +112,8 @@ and accepts the report if the answer is 2xx.
 
 ## Without storage
 
-Leave out `DATA_DIR` to keep nothing on this server. With `LINEAR_API_KEY` and `PUBLIC_URL`, the
-**Watch replay** link then fetches each file from Linear when someone opens it. There is no list, and
-Slack and GitHub get no link.
+Leave out `DATA_DIR` and `PUBLIC_URL` to keep nothing on this server. Reports then go only to your
+tracker, with the replay as a file to download. There is no list and no **Watch replay** link.
 
 ## Limits
 

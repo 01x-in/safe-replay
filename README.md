@@ -84,40 +84,8 @@ its issue numbers: `team: 'ENG'`. Without that, nothing is sent and the error li
 The file goes to Linear's private storage. Opening it needs a Linear login, but any workspace
 member who has the file's link can open it, even without access to the team.
 
-#### Watch without downloading (optional)
-
-Linear does not preview HTML files. To add a **Watch replay** link to each issue, serve the replay
-from your own app. Add a GET route, for example at `/safe-replay/view`:
-
-```ts
-import { linearViewer } from '@safe-replay/server';
-
-export const GET = linearViewer({
-  apiKey: process.env.LINEAR_API_KEY,
-  authorizeViewer: (request) => isTeamMember(request), // your own check
-});
-```
-
-Then give its public address to `linear`:
-
-```ts
-linear({
-  apiKey: process.env.LINEAR_API_KEY,
-  viewerUrl: 'https://app.example.com/safe-replay/view',
-})
-```
-
-- The route fetches the file from Linear each time. Nothing else is stored or hosted.
-- `authorizeViewer` decides who may watch. If your customers can send reports, do not reuse that
-  check here. It can also return a `Response`, such as a redirect to your login page.
-- Links are signed with `apiKey`, so changing the key breaks old links. OAuth tokens change often:
-  with those, set the same `linkSecret` (32 characters or more) on both. The file link in the issue
-  keeps working either way.
-- The replay runs on your app's address under a strict policy that blocks calls to your API. For
-  full separation, serve the route from its own subdomain.
-
-To try it with the demo, set `LINEAR_API_KEY`, and `LINEAR_TEAM` if needed, then run `pnpm demo`. This
-creates real issues. Their Watch replay link works only on your computer while the demo runs.
+Linear does not preview HTML files. For a **Watch replay** link that opens the replay on your own
+server, use the [container](packages/standalone/README.md) or `saveReplay`, described above.
 
 ### Slack
 

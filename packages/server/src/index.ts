@@ -4,7 +4,6 @@ import { problem } from './problem';
 export type { Report } from '@safe-replay/core/schema';
 export { type GitHubOptions, github } from './github';
 export { type LinearOptions, linear } from './linear';
-export { type LinearViewerOptions, linearViewer } from './linear-viewer';
 export { replayPage } from './page';
 export { type SlackOptions, slack } from './slack';
 

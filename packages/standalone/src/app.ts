@@ -3,7 +3,6 @@ import {
   createReportHandler,
   github,
   linear,
-  linearViewer,
   replayPage,
   slack,
 } from '@safe-replay/server';
@@ -28,9 +27,7 @@ export function createApp(
   const { viewer } = settings;
   const found: Destination[] = [];
   if (settings.linear) {
-    found.push(
-      linear({ ...settings.linear, ...(viewer ? { viewerUrl: `${viewer.publicUrl}/view` } : {}), fetch: send }),
-    );
+    found.push(linear({ ...settings.linear, fetch: send }));
   }
   if (settings.slack) found.push(slack({ ...settings.slack, fetch: send }));
   if (settings.github) found.push(github({ ...settings.github, fetch: send }));
@@ -67,18 +64,6 @@ export function createApp(
       ? askPassword(viewer.access.password, viewer.access.user)
       : askBackend(viewer.access.authUrl, send, log)
     : () => false;
-  // Used when replays are not kept here: they are fetched from Linear instead.
-  const view =
-    viewer && settings.linear && !store
-      ? linearViewer({
-          apiKey: settings.linear.apiKey,
-          ...(settings.linear.linkSecret ? { linkSecret: settings.linear.linkSecret } : {}),
-          authorizeViewer: mayWatch,
-          onError: (error) => log('The replay could not be fetched', error),
-          fetch: send,
-        })
-      : null;
-
   async function receive(request: Request): Promise<Response> {
     // Browsers always send this for a POST, so other websites cannot use a visitor's login here.
     const origin = request.headers.get('origin');
@@ -135,7 +120,6 @@ export function createApp(
     const { pathname } = new URL(request.url);
     if (pathname === '/health') return new Response('ok');
     if (pathname === '/report') return receive(request);
-    if (pathname === '/view' && view) return view(request);
     return (
       (await browse(request, pathname)) ??
       problem(404, 'Not found', 'There is nothing at this address.')

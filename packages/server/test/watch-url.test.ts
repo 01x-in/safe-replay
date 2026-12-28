@@ -92,12 +92,11 @@ describe('the Watch replay link', () => {
     bodies.push(init.body instanceof URLSearchParams ? init.body.toString() : String(init.body));
   };
 
-  it('is shown in Linear, instead of a signed link', async () => {
+  it('is shown in Linear', async () => {
     let description = '';
     await linear({
       apiKey: 'key',
       teamId: '9cfb482a-81e3-4154-b5b9-2c805e70a02d',
-      viewerUrl: 'https://app.test/view',
       async fetch(url, init) {
         if (url === 'https://s.test/') return new Response(null);
         const { query, variables } = JSON.parse(String(init.body));
@@ -110,7 +109,6 @@ describe('the Watch replay link', () => {
       },
     }).deliver(report, replay);
     expect(description).toContain(`[Watch replay](${watchUrl})`);
-    expect(description).not.toContain('app.test/view');
   });
 
   it('is shown in Slack', async () => {
@@ -148,6 +146,13 @@ describe('the Watch replay link', () => {
 
 it('replayPage locks the page down', () => {
   const { headers } = replayPage('<p>replay</p>');
-  expect(headers.get('content-security-policy')).toContain("default-src 'none'");
+  const policy = headers.get('content-security-policy') ?? '';
+  expect(policy).toContain("default-src 'none'");
+  expect(policy).toContain("frame-ancestors 'none'");
+  expect(policy).toContain('sandbox allow-scripts allow-same-origin');
+  expect(policy).not.toContain('connect-src');
+  expect(headers.get('content-type')).toBe('text/html; charset=utf-8');
   expect(headers.get('cache-control')).toBe('private, no-store');
+  expect(headers.get('x-content-type-options')).toBe('nosniff');
+  expect(headers.get('referrer-policy')).toBe('no-referrer');
 });
