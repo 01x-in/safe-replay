@@ -36,7 +36,7 @@ const TEMPLATE = `
       <label for="details">Details <span class="optional">(optional)</span></label>
       <textarea id="details" rows="4" maxlength="10000"></textarea>
       <p class="note">Do not include patient names. The last <span class="window"></span> seconds of
-        this page are attached, with text masked.</p>
+        this page are attached. Text is masked unless your team has chosen to show it.</p>
       <p class="notice" role="status" hidden>Numbers, dates or emails that look personal will be
         removed before sending.</p>
       <p class="error" role="alert" hidden></p>
@@ -47,7 +47,9 @@ const TEMPLATE = `
     </form>
     <div class="done" hidden>
       <h2 tabindex="-1">Report sent</h2>
-      <p>Thank you. The team can now see what happened.</p>
+      <p class="thanks">Thank you. The team can now see what happened.</p>
+      <p class="partial" hidden>It did not reach every tool it should go to. Please tell your
+        team.</p>
       <div class="actions"><button class="close" type="button">Close</button></div>
     </div>
   </dialog>`;
@@ -79,11 +81,17 @@ export function mountReportButton(options: ReportButtonOptions): ReportButton {
   const error = find<HTMLElement>('.error');
   const send = find<HTMLButtonElement>('.send');
   const done = find<HTMLElement>('.done');
+  const partial = find<HTMLElement>('.partial');
 
   launch.textContent = options.label ?? 'Report issue';
   launch.classList.add(options.position ?? 'bottom-right');
   launch.hidden = options.hideButton ?? false;
   find('.window').textContent = String(Math.round((options.recorder?.windowMs ?? 30_000) / 1000));
+
+  // The body does not exist yet when this runs from a script in the page's head.
+  const attach = (): void => {
+    if (!host.isConnected) document.body?.append(host);
+  };
 
   let bundle: MaskedBundle | undefined;
 
@@ -91,7 +99,8 @@ export function mountReportButton(options: ReportButtonOptions): ReportButton {
     notice.hidden = [title.value, details.value].every((text) => redactPatterns(text) === text);
   };
   const open = (): void => {
-    if (dialog.open) return;
+    attach();
+    if (dialog.open || !host.isConnected) return;
     // Taken now, so filling in the form does not push the problem out of the window.
     bundle = recorder.capture();
     form.reset();
@@ -109,7 +118,7 @@ export function mountReportButton(options: ReportButtonOptions): ReportButton {
     send.textContent = 'Sending…';
     error.hidden = true;
     try {
-      await submitReport({
+      const { complete } = await submitReport({
         endpoint: options.endpoint,
         bundle: current,
         title: title.value,
@@ -119,6 +128,7 @@ export function mountReportButton(options: ReportButtonOptions): ReportButton {
       // The user may have closed this form and opened a new one in the meantime.
       if (bundle !== current) return;
       bundle = undefined;
+      partial.hidden = complete;
       form.hidden = true;
       done.hidden = false;
       find<HTMLElement>('.done h2').focus();
@@ -145,11 +155,13 @@ export function mountReportButton(options: ReportButtonOptions): ReportButton {
     dialog.addEventListener(type, (event) => event.stopPropagation());
   }
 
-  document.body.append(host);
+  attach();
+  document.addEventListener('DOMContentLoaded', attach);
   return {
     open,
     destroy(): void {
       recorder.stop();
+      document.removeEventListener('DOMContentLoaded', attach);
       host.remove();
     },
   };

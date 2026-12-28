@@ -31,7 +31,9 @@ Call it once in the browser, as early as possible, because recording starts then
 from your own button, pass `hideButton: true` and call `open()` on the result. Set
 `--safe-replay-accent` on `:root` to change the colour.
 
-The 30 seconds are saved when the form opens. Neither the button nor the form is recorded.
+The 30 seconds are saved when the form opens. Neither the button nor the form is recorded. To rebuild
+the page as it was, the file also holds an older snapshot and the masked page changes since then. Older clicks
+and pointer movement are left out, and only the last value of each field is kept.
 
 ## Backend
 
@@ -131,13 +133,17 @@ Everything is masked unless you allow it. A mask always wins over an allow.
 
 | Markup | Route rule | Effect |
 |---|---|---|
-| `data-phi-allow` | `allow` | Record this text. On an image, record the image |
+| `data-phi-allow` | `allow` | Record this text |
 | `data-phi-mask` | `mask` | Mask, even inside an allowed element |
 | `data-phi-block` | `block` | Replace with an empty box |
 
+- Images are blocked, even when a route rule allows them. To record one, put `data-phi-allow` on the
+  image itself.
 - Allowed text is still checked for SSNs, phone numbers, emails, dates and long numbers.
 - Text typed into an allowed field stays masked until the user leaves the field.
-- Passwords, one-time codes and card fields are never recorded, even if you allow them.
+- Passwords, one-time codes and card fields are never recorded, even if you allow them. They are
+  recognised by `type`, `autocomplete`, or a telling `name`, `id`, placeholder or label. Mask any
+  other secret field yourself.
 - Real URLs are never recorded, only the matching route pattern.
 - `block` selectors apply on every page, because rrweb reads them once at startup.
 - Prefer markup over route rules. In a single-page app, the URL and the content can change at

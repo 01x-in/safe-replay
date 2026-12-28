@@ -100,6 +100,19 @@ describe('createReportHandler', () => {
     expect(sent).toBeLessThan(1024 * 1024);
   });
 
+  it('rejects a small file that expands to a huge one, and broken gzip data', async () => {
+    const destination = ok();
+    const handler = createReportHandler({
+      destinations: [destination],
+      authorize: () => true,
+      maxExpandedBytes: 1024 * 1024,
+    });
+    const bomb = gzipSync(new Uint8Array(4 * 1024 * 1024));
+    expect((await handler(request(undefined, bomb))).status).toBe(413);
+    expect((await handler(request(undefined, replay.slice(0, 12)))).status).toBe(400);
+    expect(destination.deliver).not.toHaveBeenCalled();
+  });
+
   it('reports partial failure without exposing the error', async () => {
     const handler = createReportHandler({ destinations: [ok(), broken], authorize: () => true });
     const response = await handler(request());

@@ -18,7 +18,51 @@ const PATTERNS: readonly RegExp[] = [
 
 /** Removes identifiers with a recognisable format. It cannot find names. */
 export function redactPatterns(text: string): string {
-  return PATTERNS.reduce((result, pattern) => result.replace(pattern, REDACTED), text);
+  return redactPieces([text])[0] ?? '';
+}
+
+/** Start and end of each identifier, in order and without overlaps. */
+function findIdentifiers(text: string): { start: number; end: number }[] {
+  const found = PATTERNS.flatMap((pattern) =>
+    [...text.matchAll(pattern)].map(({ index, 0: match }) => ({
+      start: index,
+      end: index + match.length,
+    })),
+  ).sort((a, b) => a.start - b.start);
+  const merged: { start: number; end: number }[] = [];
+  for (const range of found) {
+    const last = merged.at(-1);
+    if (last && range.start < last.end) last.end = Math.max(last.end, range.end);
+    else merged.push(range);
+  }
+  return merged;
+}
+
+/** Redacts texts that read as one, so an identifier split between them is found too. */
+export function redactPieces(pieces: readonly string[]): string[] {
+  const ranges = findIdentifiers(pieces.join(''));
+  if (ranges.length === 0) return [...pieces];
+  let offset = 0;
+  return pieces.map((piece) => {
+    const from = offset;
+    offset += piece.length;
+    let result = '';
+    let done = 0;
+    for (const range of ranges) {
+      const start = Math.max(range.start - from, 0);
+      const end = Math.min(range.end - from, piece.length);
+      if (end <= start) continue;
+      result += piece.slice(done, start) + REDACTED;
+      done = end;
+    }
+    return result + piece.slice(done);
+  });
+}
+
+/** Drops the parts of an address where credentials live. */
+export function cleanUrl(url: string): string {
+  const address = url.replace(/[?#].*$/s, '');
+  return redactPatterns(address.replace(/^([a-z][a-z\d+.-]*:)?\/\/[^/@]*@/i, '$1//'));
 }
 
 /** Replaces every visible character, keeping whitespace so the layout survives. */
@@ -31,12 +75,20 @@ const URL_TOKEN = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)/gi;
 const TEXT_DECLARATION =
   /((?:content|--[\w-]+)\s*:)((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^;}"'])*)/gi;
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
+const IMPORT = /(@import\s+)("[^"]*"|'[^']*')/gi;
 const FONT_URL = /\.(?:woff2?|ttf|otf)\b|data:(?:application\/)?(?:x-)?font/i;
 
 const stripUrls = (css: string): string =>
-  css.replace(URL_TOKEN, (token) =>
-    FONT_URL.test(token) ? redactPatterns(token) : 'url("data:,")',
-  );
+  css
+    .replace(URL_TOKEN, (token) => {
+      const url = token.slice(4, -1).trim().replace(/^["']|["']$/g, '');
+      const safe = /^data:/i.test(url) ? url : cleanUrl(url);
+      return FONT_URL.test(safe) ? `url("${safe}")` : 'url("data:,")';
+    })
+    .replace(
+      IMPORT,
+      (_match, start: string, url: string) => `${start}"${cleanUrl(url.slice(1, -1))}"`,
+    );
 
 const maskStrings = (css: string): string =>
   css.replace(QUOTED, (value) =>

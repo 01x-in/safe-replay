@@ -1,4 +1,4 @@
-import { EventType } from '@rrweb/types';
+import { EventType, IncrementalSource } from '@rrweb/types';
 import type { MaskedEvent } from './sanitize';
 
 /**
@@ -29,4 +29,45 @@ export class ReplayBuffer {
     // A segment is stale once the next one already covers the start of the window.
     while ((this.segments[1]?.[0]?.timestamp ?? Infinity) <= cutoff) this.segments.shift();
   }
+}
+
+const INTERACTIONS = new Set<IncrementalSource>([
+  IncrementalSource.MouseMove,
+  IncrementalSource.TouchMove,
+  IncrementalSource.Drag,
+  IncrementalSource.MouseInteraction,
+  IncrementalSource.MediaInteraction,
+  IncrementalSource.Selection,
+]);
+
+/**
+ * Playback has to start at a snapshot that is older than the window. Of everything before `start`,
+ * this keeps only what rebuilds the page: no pointer activity, and only the last value of each
+ * field, scroll position and text.
+ */
+export function dropOldInteractions(events: MaskedEvent[], start: number): MaskedEvent[] {
+  const seen = new Set<string>();
+  const isLatest = (key: string): boolean => {
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  };
+  const kept: MaskedEvent[] = [];
+  for (const event of [...events].reverse()) {
+    if (event.timestamp >= start || event.type !== EventType.IncrementalSnapshot) {
+      kept.push(event);
+      continue;
+    }
+    const { data } = event;
+    if (INTERACTIONS.has(data.source)) continue;
+    if (data.source === IncrementalSource.Input || data.source === IncrementalSource.Scroll) {
+      if (isLatest(`${data.source}:${data.id}`)) kept.push(event);
+    } else if (data.source === IncrementalSource.Mutation) {
+      const texts = data.texts.filter((text) => isLatest(`text:${text.id}`));
+      kept.push({ ...event, data: { ...data, texts } });
+    } else {
+      kept.push(event);
+    }
+  }
+  return kept.reverse();
 }

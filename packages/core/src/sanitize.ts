@@ -9,7 +9,8 @@ import {
 } from '@rrweb/types';
 import { isSensitiveInput, isTextField, isTextVisible } from './fields';
 import type { Policy } from './policy';
-import { maskText, redactPatterns, sanitizeCss, sanitizeCssValue } from './redact';
+import { cleanUrl, maskText, redactPatterns, sanitizeCss, sanitizeCssValue } from './redact';
+import { createRunRedactor } from './runs';
 
 declare const masked: unique symbol;
 /** An event that went through `createSanitizer`. The buffer accepts nothing else. */
@@ -42,13 +43,27 @@ export function createSanitizer(
     return node?.nodeType === 1 ? (node as Element) : null;
   };
 
+  const runs = createRunRedactor();
+
+  /** The node itself if it is an element, or the element that a shadow root belongs to. */
+  const elementFor = (node: Node | null | undefined): Element | null => {
+    const owner = node && 'host' in node ? (node as ShadowRoot).host : node;
+    return owner?.nodeType === 1 ? (owner as Element) : null;
+  };
+
   /** rrweb skips our mask function for some text, such as text directly in a shadow root. */
   const pageText = (id: number, text: string): string => {
-    const parent = getNode(id)?.parentNode ?? null;
-    const owner = parent && 'host' in parent ? (parent as ShadowRoot).host : parent;
-    const element = owner?.nodeType === 1 ? (owner as Element) : null;
-    return isTextVisible(policy, element) ? redactPatterns(text) : maskText(text);
+    const node = getNode(id);
+    const element = elementFor(node?.parentNode);
+    if (!isTextVisible(policy, element)) return maskText(text);
+    // rrweb replaces the text of these on purpose, so the text on the page must not be used.
+    const replaced = /^(?:script|noscript|textarea)$/i.test(element?.tagName ?? '');
+    return node?.nodeType === 3 && !replaced ? runs.redact(node as Text) : redactPatterns(text);
   };
+
+  /** rrweb still reports changes inside a blocked element when they happen in its shadow root. */
+  const insideBlocked = (id: number): boolean =>
+    policy.isBlocked(elementFor(getNode(id)?.parentNode));
 
   const attribute = (
     tag: string,
@@ -65,7 +80,7 @@ export function createSanitizer(
       return typeof value === 'string' ? redactPatterns(value) : value;
     }
     if (key === 'href' && tag === 'link' && rel === 'stylesheet' && typeof value === 'string') {
-      return redactPatterns(value);
+      return cleanUrl(value);
     }
     if (!element || isSensitiveInput(element)) return undefined;
     if (!policy.isAllowed(element)) {
@@ -79,7 +94,7 @@ export function createSanitizer(
     if (CONTENT.has(key)) return redactPatterns(String(value));
     // Allowed images keep their address but lose the query string, where tokens live.
     if (key === 'src' && tag === 'img' && typeof value === 'string') {
-      return redactPatterns(value.replace(/[?#].*$/, ''));
+      return cleanUrl(value);
     }
     return undefined;
   };
@@ -139,15 +154,20 @@ export function createSanitizer(
       case IncrementalSource.Mutation:
         return {
           ...data,
-          adds: data.adds.map((add) => ({ ...add, node: node(add.node) })),
-          attributes: data.attributes.map(attributeChange),
-          texts: data.texts.map((text) =>
+          adds: data.adds
+            .filter((add) => !policy.isBlocked(elementFor(getNode(add.parentId))))
+            .map((add) => ({ ...add, node: node(add.node) })),
+          attributes: data.attributes
+            .filter((change) => !insideBlocked(change.id))
+            .map(attributeChange),
+          texts: data.texts.filter((text) => !insideBlocked(text.id)).map((text) =>
             getNode(text.id)?.parentElement?.tagName === 'STYLE'
               ? { ...text, value: sanitizeCss(text.value ?? '') }
               : { ...text, value: text.value === null ? null : pageText(text.id, text.value) },
           ),
         };
       case IncrementalSource.Input: {
+        if (policy.isBlocked(elementOf(data.id))) return null;
         return isTextVisible(policy, elementOf(data.id))
           ? { ...data, text: redactPatterns(data.text) }
           : { ...data, text: maskText(data.text), isChecked: false };
@@ -213,6 +233,7 @@ export function createSanitizer(
 
   return (event) => {
     try {
+      runs.reset();
       return transform(event) as MaskedEvent | null;
     } catch {
       // Losing an event can spoil a replay. Passing it on unmasked could leak PHI.

@@ -312,6 +312,119 @@ describe('PHI leak test in a real browser', () => {
     expect(typed.slice(0, -1).join('')).toMatch(/^[*\s]+$/);
   });
 
+  it('redacts an identifier that is split over several elements', async () => {
+    const text = await recordPage(
+      `<p data-phi-allow><span>zqjane</span>@example.org</p>
+       <p data-phi-allow>Call <b>415</b>-<b>555</b>-0134 now</p>
+       <div data-phi-allow style="display:flex"><div>987-65</div><div>-4321</div></div>
+       <table data-phi-allow><tr><td>12345</td><td>67890</td></tr></table>
+       <p id="late" data-phi-allow></p>`,
+      async (target) => {
+        await target.evaluate(() => {
+          const late = document.getElementById('late');
+          if (late) late.innerHTML = '<i>zqlate</i>@example.org';
+        });
+      },
+    );
+    for (const part of ['zqjane', 'zqlate', '@example.org', '"415"', '0134', '987-65', '4321']) {
+      expect(text).not.toContain(part);
+    }
+    expect(text).toContain('Call ');
+    // Separate table cells are separate values, so they are not read as one long number.
+    expect(text).toContain('12345');
+    expect(text).toContain('67890');
+  });
+
+  it('removes tokens from the addresses of stylesheets and fonts', async () => {
+    const text = await recordPage(
+      `<link rel="stylesheet" href="https://zquser:ZQPASS@cdn.test/theme.css?token=ZQLINKTOKEN">
+       <style>
+         @import "https://cdn.test/more.css?token=ZQIMPORTTOKEN";
+         @font-face { font-family: a; src: url("https://cdn.test/a.woff2?token=ZQFONTTOKEN") }
+         @font-face { font-family: b; src: url(https://cdn.test/get?file=b.woff2&t=ZQQUERYFONT) }
+       </style>`,
+      async () => undefined,
+    );
+    expect(canaries(text)).toEqual([]);
+    expect(text).not.toContain('zquser');
+    expect(text).toContain('cdn.test/theme.css');
+    expect(text).toContain('cdn.test/a.woff2');
+  });
+
+  it('records nothing that is added inside a blocked shadow host', async () => {
+    const text = await recordPage('<div id="host" data-phi-block></div>', async (target) => {
+      await target.evaluate(async () => {
+        const root = document.getElementById('host')?.attachShadow({ mode: 'open' });
+        const wait = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 60));
+        await wait();
+        const added = document.createElement('p');
+        added.setAttribute('data-phi-allow', '');
+        added.className = 'zqclass';
+        added.textContent = 'ZQBLOCKEDSHADOW';
+        root?.append(added);
+        await wait();
+        added.className = 'zqlater';
+        added.firstChild?.replaceWith('ZQBLOCKEDLATER');
+      });
+    });
+    expect(canaries(text)).toEqual([]);
+    expect(text).not.toMatch(/zqclass|zqlater/);
+  });
+
+  it.each(['name="otp"', 'id="mfaCode"', 'name="user_pin"', 'placeholder="Verification code"'])(
+    'never records an allowed field that looks like a code: %s',
+    async (attribute) => {
+      const text = await recordPage(
+        `<input class="field" type="text" ${attribute} data-phi-allow><button>Next</button>`,
+        async (target) => {
+          await target.locator('.field').pressSequentially('482913');
+          await target.getByRole('button').focus();
+        },
+      );
+      expect(text).not.toContain('482913');
+    },
+  );
+
+  it('records the text of an allowed editor as soon as the user leaves it', async () => {
+    const target = await browser.newPage();
+    await target.route('**/*', (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: '<div id="field" contenteditable data-phi-allow></div><button>Next</button>',
+      }),
+    );
+    await target.goto(ORIGIN);
+    await target.addScriptTag({ content: script });
+    await target.evaluate(() => window.harness.startMasked());
+    await target.locator('#field').pressSequentially('Blue form zqa@example.org');
+    await target.getByRole('button').focus();
+    const bytes = await target.evaluate(() => window.harness.readNow());
+    const text = strFromU8(gunzipSync(Uint8Array.from(bytes)));
+    expect(text).toContain('Blue form [redacted]');
+    expect(text).not.toContain('zqa');
+    await target.close();
+  });
+
+  it('records before slow images have loaded', async () => {
+    const target = await browser.newPage();
+    await target.route('**/*', (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === '/slow.png') return undefined; // Never answers, so `load` never fires.
+      if (pathname === '/recorder.js') {
+        return route.fulfill({ contentType: 'text/javascript', body: script });
+      }
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<head><script src="/recorder.js"></script><script>harness.startMasked()</script></head>
+          <body><p data-phi-allow>Early page</p><img src="/slow.png"></body>`,
+      });
+    });
+    await target.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    const bytes = await target.evaluate(() => window.harness.readNow());
+    expect(strFromU8(gunzipSync(Uint8Array.from(bytes)))).toContain('Early page');
+    await target.close();
+  });
+
   it('still plays back', async () => {
     const text = await page.evaluate((json) => window.harness.replay(json), masked);
     expect(text).toContain('Patient chart');

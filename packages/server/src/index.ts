@@ -22,6 +22,8 @@ export interface HandlerOptions {
   /** Required: without it, anyone could post to your tracker through this endpoint. */
   authorize(request: Request): boolean | Promise<boolean>;
   maxReplayBytes?: number;
+  /** Limit after unpacking, so a tiny file cannot freeze the reader's browser. Default 100 MB. */
+  maxExpandedBytes?: number;
   /**
    * Turns the replay into a page people can open, normally `replayToHtml` from
    * `@safe-replay/viewer`. Without it, destinations receive the raw events as `replay.json.gz`.
@@ -66,11 +68,35 @@ async function readLimited(request: Request, limit: number): Promise<Blob | null
   return new Blob(chunks);
 }
 
+/** Unpacks the replay without keeping it, to learn whether it is valid and how large it gets. */
+async function checkGzip(
+  bytes: Uint8Array<ArrayBuffer>,
+  limit: number,
+): Promise<'ok' | 'broken' | 'large'> {
+  try {
+    const unpacked = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const reader = unpacked.getReader();
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return 'ok';
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => undefined);
+        return 'large';
+      }
+    }
+  } catch {
+    return 'broken';
+  }
+}
+
 /** Web-standard handler: works in Next.js routes, Hono, Workers, Bun, Deno and Node adapters. */
 export function createReportHandler(
   options: HandlerOptions,
 ): (request: Request) => Promise<Response> {
   const maxReplayBytes = options.maxReplayBytes ?? 10 * 1024 * 1024;
+  const maxExpandedBytes = options.maxExpandedBytes ?? 100 * 1024 * 1024;
 
   return async (request) => {
     if (request.method !== 'POST') {
@@ -101,8 +127,12 @@ export function createReportHandler(
       return problem(413, 'Replay too large', `The limit is ${maxReplayBytes} bytes.`);
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
-      return problem(400, 'Invalid replay', 'The "replay" file is not gzip data.');
+    const gzip = await checkGzip(bytes, maxExpandedBytes);
+    if (gzip === 'broken') {
+      return problem(400, 'Invalid replay', 'The "replay" file is not valid gzip data.');
+    }
+    if (gzip === 'large') {
+      return problem(413, 'Replay too large', `The limit is ${maxExpandedBytes} bytes unpacked.`);
     }
 
     const safeReport: Report = {

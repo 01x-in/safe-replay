@@ -33,14 +33,27 @@ export async function startDemo(destination: Destination, port = 0): Promise<Dem
   const client = bundle.outputFiles[0]?.text ?? '';
   const handle = createReportHandler({
     destinations: [destination],
-    authorize: () => true, // Demo only: this server listens on your own machine.
+    authorize: () => true, // Demo only: the origin check below keeps other websites out.
     renderReplay: replayToHtml,
     onError: (name, error) => console.error(name, error),
   });
 
   let origin = '';
+  const origins = new Set<string>();
   const server = createServer(async (incoming, outgoing) => {
     if (incoming.url === '/api/report') {
+      // Any website can reach a local server, and this one may hold real Linear or Slack keys.
+      if (!origins.has(incoming.headers.origin ?? '')) {
+        const problem = {
+          type: 'about:blank',
+          title: 'Forbidden',
+          status: 403,
+          detail: 'Send reports from the demo page.',
+        };
+        outgoing.writeHead(403, { 'content-type': 'application/problem+json' });
+        outgoing.end(JSON.stringify(problem));
+        return;
+      }
       const response = await handle(await toRequest(incoming, origin));
       outgoing.writeHead(response.status, Object.fromEntries(response.headers));
       outgoing.end(await response.text());
@@ -53,6 +66,7 @@ export async function startDemo(destination: Destination, port = 0): Promise<Dem
   });
   await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  origins.add(origin).add(origin.replace('127.0.0.1', 'localhost'));
   return { url: origin, server };
 }
 

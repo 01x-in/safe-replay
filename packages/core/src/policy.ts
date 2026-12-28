@@ -11,6 +11,8 @@ export interface Policy {
   /** Static for the whole session, because rrweb reads it once. */
   readonly blockSelector: string;
   isAllowed(element: Element | null): boolean;
+  /** Whether the element or anything around it is blocked. Unlike rrweb, looks past shadow roots. */
+  isBlocked(element: Element | null): boolean;
   currentRoute(): string;
 }
 
@@ -62,6 +64,12 @@ export function createPolicy(config: ResolvedConfig): Policy {
 
   return {
     blockSelector,
+    isBlocked(element: Element | null): boolean {
+      for (let node = element; node; node = parentOf(node)) {
+        if (node.matches(blockSelector)) return true;
+      }
+      return false;
+    },
     currentRoute(): string {
       refresh();
       return active[0]?.route ?? '/[unmatched]';
@@ -72,7 +80,7 @@ export function createPolicy(config: ResolvedConfig): Policy {
         let allowed = false;
         let insidePage = true;
         for (let node = element; node; node = parentOf(node)) {
-          if (node.matches(mask)) return false;
+          if (node.matches(mask) || node.matches(blockSelector)) return false;
           // When the app runs in a frame, the outer page may add masks but never allow anything.
           if (insidePage) allowed ||= node.matches(allow);
           if (node === document.documentElement) insidePage = false;

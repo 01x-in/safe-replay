@@ -1,7 +1,7 @@
 import { record } from '@rrweb/record';
-import type { eventWithTime } from '@rrweb/types';
+import { EventType, type eventWithTime, IncrementalSource } from '@rrweb/types';
 import { gzipSync, strToU8 } from 'fflate';
-import { ReplayBuffer } from './buffer';
+import { ReplayBuffer, dropOldInteractions } from './buffer';
 import { isTextVisible, watchCommittedValues } from './fields';
 import { createPolicy } from './policy';
 import { maskText, redactPatterns } from './redact';
@@ -33,12 +33,29 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
   const mask = (text: string, element: Element | null): string =>
     isTextVisible(policy, element) ? redactPatterns(text) : maskText(text);
 
-  const unwatch = watchCommittedValues();
+  const keep = (event: eventWithTime): void => {
+    const safe = sanitize(event);
+    if (safe) buffer.push(safe);
+  };
+
+  const unwatch = watchCommittedValues((editor) => {
+    const walker = editor.ownerDocument.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    const texts: { id: number; value: string | null }[] = [];
+    while (walker.nextNode()) {
+      const id = record.mirror.getId(walker.currentNode);
+      if (id > 0) texts.push({ id, value: walker.currentNode.nodeValue });
+    }
+    if (texts.length === 0) return;
+    keep({
+      type: EventType.IncrementalSnapshot,
+      data: { source: IncrementalSource.Mutation, texts, attributes: [], removes: [], adds: [] },
+      timestamp: Date.now(),
+    });
+  });
   const stop = record({
-    emit: (event: eventWithTime): void => {
-      const safe = sanitize(event);
-      if (safe) buffer.push(safe);
-    },
+    emit: keep,
+    // The default waits for every image, so problems on a slow page would be missed.
+    recordAfter: 'DOMContentLoaded',
     checkoutEveryNms: resolved.windowMs / 2,
     blockSelector: policy.blockSelector,
     maskTextSelector: '*',
@@ -55,7 +72,10 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
   return {
     capture(): MaskedBundle {
       const capturedAt = Date.now();
-      const events = buffer.read(capturedAt);
+      const events = dropOldInteractions(
+        buffer.read(capturedAt),
+        capturedAt - resolved.windowMs,
+      );
       return {
         replay: gzipSync(strToU8(JSON.stringify(events))),
         context: {
@@ -76,6 +96,11 @@ export function startRecorder(config: RecorderConfig = {}): Recorder {
   };
 }
 
+export interface SubmitResult {
+  /** False when your backend could deliver the report to only some of its destinations. */
+  complete: boolean;
+}
+
 export interface SubmitOptions {
   endpoint: string;
   bundle: MaskedBundle;
@@ -85,7 +110,7 @@ export interface SubmitOptions {
 }
 
 /** Sends the report to your own backend, where `createReportHandler` receives it. */
-export async function submitReport(options: SubmitOptions): Promise<void> {
+export async function submitReport(options: SubmitOptions): Promise<SubmitResult> {
   const report: Report = {
     ...options.bundle.context,
     title: redactPatterns(options.title),
@@ -104,4 +129,5 @@ export async function submitReport(options: SubmitOptions): Promise<void> {
     headers: options.headers ?? {},
   });
   if (!response.ok) throw new Error(`Report was not accepted (HTTP ${response.status})`);
+  return { complete: response.status !== 207 };
 }

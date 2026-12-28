@@ -139,4 +139,56 @@ describe('from the report button to playback', () => {
     }
     await Promise.all([chart.close(), viewer.close()]);
   }, 20_000);
+
+  it('says when the replay may contain readable text', async () => {
+    const page = await browser.newPage();
+    await page.goto(`${demo.url}/configured`);
+    await page.getByRole('button', { name: 'Report issue' }).click();
+    await expect
+      .poll(() => page.getByRole('dialog').innerText())
+      .toContain('unless your team has chosen to show it');
+    await page.close();
+  });
+
+  it('says when the report did not reach every tool', async () => {
+    const page = await browser.newPage();
+    await page.route('**/api/report', (route) =>
+      route.fulfill({ status: 207, json: { delivered: [{ name: 'a' }], failed: [{ name: 'b' }] } }),
+    );
+    await page.goto(demo.url);
+    await page.getByRole('button', { name: 'Report issue' }).click();
+    await page.getByLabel('What went wrong?').fill('Partly sent');
+    await page.getByRole('button', { name: 'Send report' }).click();
+    await expect.poll(() => page.getByText('did not reach every tool').isVisible()).toBe(true);
+    await page.close();
+  });
+
+  it('can be mounted before the page has a body', async () => {
+    const page = await browser.newPage();
+    await page.route('**/early', (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: '<head><script src="/client.js"></script></head><body><p>Page</p></body>',
+      }),
+    );
+    await page.goto(`${demo.url}/early`);
+    await expect
+      .poll(() => page.getByRole('button', { name: 'Report issue' }).isVisible())
+      .toBe(true);
+    await page.close();
+  });
+
+  it.each([['https://evil.test'], [undefined]])(
+    'refuses a report posted from another site (%s)',
+    async (origin) => {
+      const before = received.length;
+      const response = await fetch(`${demo.url}/api/report`, {
+        method: 'POST',
+        body: new FormData(),
+        headers: origin ? { origin } : {},
+      });
+      expect(response.status).toBe(403);
+      expect(received).toHaveLength(before);
+    },
+  );
 });

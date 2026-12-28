@@ -8,6 +8,8 @@ export interface Harness {
   readRaw(): string;
   startMasked(): void;
   readMasked(): number[];
+  /** Reads at once, as the report button does, without the extra snapshot of `readMasked`. */
+  readNow(): number[];
   replay(json: string): Promise<string>;
 }
 
@@ -37,6 +39,10 @@ window.harness = {
   readMasked(): number[] {
     if (!recorder) throw new Error('recorder not started');
     record.takeFullSnapshot(true);
+    return [...recorder.capture().replay];
+  },
+  readNow(): number[] {
+    if (!recorder) throw new Error('recorder not started');
     return [...recorder.capture().replay];
   },
   async replay(json: string): Promise<string> {
