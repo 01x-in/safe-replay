@@ -165,6 +165,7 @@ const CSS_TOKEN = new RegExp(
 );
 const COMMENTS = new RegExp(COMMENT, 'g');
 const ICON_ESCAPE = /^["']\\[0-9a-f]{1,6}\s?["']$/i;
+const HEX_COLOR = /^(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i;
 const FONT_DATA = /^data:(?:font\/|application\/(?:x-)?font)/i;
 
@@ -199,6 +200,20 @@ function cleanCss(css: string, isValue: boolean): string {
   let isText = isValue;
   // Browsers also start by turning every kind of line end into the same one.
   const input = css.replace(/\r\n?|\f/g, '\n');
+  let nextEnd = -1;
+  /** In `a{color:#12345678}` the digits are a color, in `#a1234567{}` they are a name. */
+  const isColorOrNumber = (name: string, start: number): boolean => {
+    const end = start + name.length;
+    const isNumber = /^\d+(?:e-?\d+)?[a-z]*$/i.test(name) && input[start - 1] === '.';
+    if (isNumber && (/\d/.test(input[start - 2] ?? '') || input[end] === '%')) return true;
+    if (!isNumber && !(input[start - 1] === '#' && HEX_COLOR.test(name))) return false;
+    // Names stand before a `{`, values before a `;` or `}`. Each part is searched only once.
+    if (nextEnd < end) {
+      const found = input.slice(end).search(/[{};]/);
+      nextEnd = found < 0 ? input.length : end + found;
+    }
+    return input[nextEnd] !== '{';
+  };
   return input.replace(CSS_TOKEN, (token: string, ...rest: unknown[]) => {
     const groups = rest.at(-1) as Partial<Record<string, string>>;
     if (groups.comment !== undefined) return '';
@@ -215,7 +230,10 @@ function cleanCss(css: string, isValue: boolean): string {
       const isKept = isEmpty || (!isText && STRUCTURAL.has(name) && !hasIdentifier(value));
       return selector.replace(COMMENTS, '') + (isKept ? value : `"${REMOVED_NAME}"`);
     }
-    if (groups.name !== undefined) return hasIdentifier(token) ? REMOVED_NAME : token;
+    if (groups.name !== undefined) {
+      if (!hasIdentifier(token)) return token;
+      return isColorOrNumber(token, Number(rest.at(-3))) ? token : REMOVED_NAME;
+    }
     if (groups.string !== undefined) {
       if (isText) return ICON_ESCAPE.test(token) ? token : `"${'*'.repeat(token.length - 2)}"`;
       // An address can also be a plain string, as in `image-set("a.png" 1x)`.

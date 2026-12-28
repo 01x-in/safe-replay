@@ -177,6 +177,28 @@ describe('addresses in stylesheets', () => {
     },
   );
 
+  it.each([
+    '.a{color:#00000000;background:linear-gradient(#12345678,#a1234567 50%)}',
+    '.a{--shade:#00000000}.b{color:#1234567f}',
+    '.a{width:33.33333333%;opacity:.12345678;margin:-.12345678em 1.12345678e-7px}',
+    '@keyframes x{14.28571429%{color:red}.28571429%{color:red}}',
+    '@media (min-width:47.99999999em){.a{color:#00000000}}',
+  ])('keeps the colors and numbers in %s', (css) => {
+    expect(sanitizeCss(css)).toBe(css);
+  });
+
+  it('keeps colors and numbers in inline styles', () => {
+    const css = 'color:#00000000;width:33.33333333%';
+    expect(sanitizeCssValue(css)).toBe(css);
+  });
+
+  it.each(['#a1234567{color:red}', '#a1234567 .b,.c{color:red}', '.a{#a1234567 &{color:red}}'])(
+    'removes an identifier that looks like a color from the selectors in %s',
+    (css) => {
+      expect(sanitizeCss(css)).not.toContain('1234567');
+    },
+  );
+
   it('keeps selectors for empty values', () => {
     const css = `input[value=""]{color:red}[title='']{color:red}`;
     expect(sanitizeCss(css)).toBe(css);
