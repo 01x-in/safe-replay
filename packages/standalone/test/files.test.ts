@@ -123,6 +123,40 @@ describe('folderStore', () => {
     });
   });
 
+  describe('with a replay that lost its report.json', () => {
+    const partial = 'f'.repeat(32);
+    let lines: string[];
+    beforeEach(async () => {
+      lines = [];
+      store = await folderStore(folder, Infinity, (line) => lines.push(line));
+      await mkdir(join(folder, partial));
+      await writeFile(join(folder, partial, 'replay.html'), 'restored');
+    });
+
+    it('counts and logs it, but not a folder without a replay', async () => {
+      await mkdir(join(folder, 'a'.repeat(32)));
+      expect(await store.list()).toEqual({ replays: [], unreadable: 1 });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(partial);
+    });
+
+    it('still deletes it by the age of its folder', async () => {
+      await utimes(join(folder, partial), 1, 1);
+      expect(await store.removeOlderThan(Date.now() - 60_000)).toBe(1);
+      expect(await readdir(folder)).toEqual([]);
+    });
+  });
+
+  it('does not call replays unreadable while they are being deleted', async () => {
+    const lines: string[] = [];
+    store = await folderStore(folder, Infinity, (line) => lines.push(line));
+    const ids = await Promise.all(Array.from({ length: 60 }, () => store.save(report, page(), 1)));
+    const deleting = Promise.all(ids.map((id) => store.remove(id)));
+    for (let i = 0; i < 10; i++) expect((await store.list()).unreadable).toBe(0);
+    await deleting;
+    expect(lines).toEqual([]);
+  });
+
   it('removes only what is older than the limit', async () => {
     await store.save({ ...report, title: 'Old' }, page(), 1_000);
     await store.save({ ...report, title: 'New' }, page(), 5_000);

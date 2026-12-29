@@ -64,11 +64,16 @@ export function createHttpServer(app: (request: Request) => Promise<Response>, l
   const server = createServer(async (incoming, outgoing) => {
     const method = incoming.method ?? 'GET';
     const upload = method === 'POST' ? readBody(incoming) : null;
+    const left = new AbortController();
+    outgoing.once('close', () => {
+      if (!outgoing.writableFinished) left.abort();
+    });
     try {
       const init: RequestInit & { duplex: 'half' } = {
         method,
         headers: readHeaders(incoming),
         duplex: 'half',
+        signal: left.signal,
         ...(upload ? { body: upload.body } : {}),
       };
       await reply(await app(new Request(`http://server${incoming.url ?? '/'}`, init)), outgoing);

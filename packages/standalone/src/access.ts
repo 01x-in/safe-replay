@@ -17,12 +17,13 @@ export function askBackend(setting: string, url: string, send: Send, log: Log) {
       if (value) headers.set(name, value);
     }
     try {
-      const signal = AbortSignal.timeout(TIMEOUT_MS);
+      const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), request.signal]);
       const answer = await send(url, { headers, redirect: 'manual', signal });
       await answer.body?.cancel();
       if (!answer.ok) log(`${setting} refused with HTTP ${answer.status}`);
       return answer.ok;
     } catch (error) {
+      if (request.signal.aborted) return false; // The visitor left, so the backend is not at fault.
       // The error can contain the address, and the address can contain a secret.
       const reason = error instanceof Error ? error.name : 'unknown error';
       log(`${setting} did not answer (${reason}), so access was refused`);

@@ -186,6 +186,32 @@ describe('many reports at once', () => {
     expect((await handle(send())).status).toBe(401);
   });
 
+  it('stops login checks when their clients leave, without a log line', async () => {
+    const lines: string[] = [];
+    let asked = 0;
+    const settings = readSettings({ ...env, REPORT_AUTH_URL: 'http://api.test/me' });
+    const handle = createApp(settings, {
+      fetch: (_url, { signal }) => {
+        asked += 1;
+        if (asked > 100) return Promise.resolve(new Response(null, { status: 204 }));
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason));
+        });
+      },
+      log: (line) => lines.push(line),
+      store,
+    });
+    const leaving = new AbortController();
+    const left = Array.from({ length: 100 }, () =>
+      handle(new Request(send(), { signal: leaving.signal })),
+    );
+    expect((await handle(send())).status).toBe(503);
+    leaving.abort();
+    await Promise.all(left);
+    expect((await handle(send())).status).toBe(201);
+    expect(lines).toEqual([]);
+  });
+
   it('never goes over the limit per minute', async () => {
     const handle = app({ ...env, REPORTS_PER_MINUTE: '3' });
     const answers = await Promise.all(Array.from({ length: 9 }, () => handle(send())));

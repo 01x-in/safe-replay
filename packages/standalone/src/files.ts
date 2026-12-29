@@ -78,12 +78,21 @@ export async function folderStore(
   const savedIds = async (): Promise<string[]> =>
     (await readdir(folder)).filter((name) => ID.test(name));
 
+  async function hasReplay(id: string): Promise<boolean> {
+    try {
+      await stat(join(folder, id, 'replay.html'));
+      return true;
+    } catch (error) {
+      return !isMissing(error);
+    }
+  }
+
   async function read(id: string): Promise<Saved | 'missing' | 'unreadable'> {
     let text: string;
     try {
       text = await readFile(join(folder, id, 'report.json'), 'utf8');
     } catch (error) {
-      if (isMissing(error)) return 'missing'; // Deleted a moment ago.
+      if (isMissing(error) && !(await hasReplay(id))) return 'missing'; // Deleted a moment ago.
       // Not thrown, because one bad entry must not hide the others.
       log(`Replay ${id} cannot be read`, error);
       return 'unreadable';
@@ -181,6 +190,8 @@ export async function folderStore(
     },
     async remove(id) {
       if (!ID.test(id)) return;
+      // The replay goes first: one without a report.json would be listed as unreadable.
+      await rm(join(folder, id, 'replay.html'), { recursive: true, force: true });
       await rm(join(folder, id), { recursive: true, force: true });
       usedBytes = undefined;
     },
