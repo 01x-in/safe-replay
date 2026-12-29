@@ -1,6 +1,6 @@
 import * as z from 'zod/mini';
 import type { Attachment, Destination, Report } from './index';
-import { escapeMarkdown } from './markdown';
+import { escapeMarkdown, escapeUrl } from './markdown';
 
 const API_URL = 'https://api.linear.app/graphql';
 
@@ -74,11 +74,16 @@ const CREATE_ISSUE = `mutation ($input: IssueCreateInput!) {
   issueCreate(input: $input) { success issue { url } }
 }`;
 
-function describeIssue(report: Report, replay: Attachment, assetUrl: string): string {
+function describeIssue(
+  report: Report,
+  watchUrl: string | undefined,
+  file?: { name: string; url: string },
+): string {
   const inline = (text: string): string => escapeMarkdown(text.replace(/\s+/g, ' '));
   return [
     escapeMarkdown(report.description),
-    `[${replay.filename}](${assetUrl})`,
+    ...(watchUrl ? [`[Watch replay](${escapeUrl(watchUrl)})`] : []),
+    ...(file ? [`[${file.name}](${file.url})`] : []),
     [
       `- Page: ${inline(report.route)}`,
       `- Reported: ${new Date(report.capturedAt).toISOString()}`,
@@ -169,28 +174,35 @@ export function linear(options: LinearOptions): Destination {
     return assetUrl;
   }
 
+  async function createIssue(
+    report: Report,
+    watchUrl?: string,
+    replay?: Attachment,
+  ): Promise<{ url: string }> {
+    teamId ??= await findTeam();
+    // Upload first: if it fails, no issue exists yet and a retry cannot make a duplicate.
+    const file = replay && { name: replay.filename, url: await upload(replay) };
+    const { issueCreate } = await query(
+      CREATE_ISSUE,
+      {
+        input: {
+          teamId,
+          title: report.title,
+          description: describeIssue(report, watchUrl, file),
+          ...(labelIds ? { labelIds } : {}),
+        },
+      },
+      IssueSchema,
+    );
+    if (!issueCreate.success || !issueCreate.issue) {
+      throw new Error('Linear did not create the issue');
+    }
+    return { url: issueCreate.issue.url };
+  }
+
   return {
     name: 'linear',
-    async deliver(report, replay) {
-      teamId ??= await findTeam();
-      // Upload first: if it fails, no issue exists yet and a retry cannot make a duplicate.
-      const assetUrl = await upload(replay);
-      const { issueCreate } = await query(
-        CREATE_ISSUE,
-        {
-          input: {
-            teamId,
-            title: report.title,
-            description: describeIssue(report, replay, assetUrl),
-            ...(labelIds ? { labelIds } : {}),
-          },
-        },
-        IssueSchema,
-      );
-      if (!issueCreate.success || !issueCreate.issue) {
-        throw new Error('Linear did not create the issue');
-      }
-      return { url: issueCreate.issue.url };
-    },
+    deliver: (report, replay) => createIssue(report, replay.watchUrl, replay),
+    deliverLink: (report, { watchUrl }) => createIssue(report, watchUrl),
   };
 }

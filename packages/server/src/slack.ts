@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
 import type { Attachment, Destination, Report } from './index';
+import { escapeUrl } from './markdown';
 
 const API_URL = 'https://slack.com/api/';
 
@@ -7,11 +8,13 @@ const ConfigSchema = z.object({
   token: z.string().check(z.minLength(1, 'token is empty')),
   channelId: z
     .string()
-    .check(z.regex(/^[A-Z][A-Z0-9]+$/, 'channelId must be an ID such as "C0123AB4CDE", not a name')),
+    .check(
+      z.regex(/^[A-Z][A-Z0-9]+$/, 'channelId must be an ID such as "C0123AB4CDE", not a name'),
+    ),
 });
 
 export interface SlackOptions {
-  /** Bot token with the `files:write` scope. */
+  /** Bot token with the `files:write` scope, or `chat:write` with `linkOnly`. */
   token: string;
   /** ID of the channel that receives the reports. The app must be a member of it. */
   channelId: string;
@@ -20,18 +23,19 @@ export interface SlackOptions {
 
 const FailureSchema = z.object({ ok: z.literal(false), error: z.string() });
 const UploadSchema = z.object({ ok: z.literal(true), upload_url: z.string(), file_id: z.string() });
-const CompleteSchema = z.object({ ok: z.literal(true) });
+const SentSchema = z.object({ ok: z.literal(true) });
 
 /** Slack reads `<...>` as mentions and links, so typed text could otherwise notify a channel. */
 function escapeText(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function describeReport(report: Report): string {
+function describeReport(report: Report, watchUrl = ''): string {
   const inline = (text: string): string => escapeText(text.replace(/\s+/g, ' '));
   return [
     `*${inline(report.title)}*`,
     escapeText(report.description),
+    watchUrl && `<${escapeText(escapeUrl(watchUrl))}|Watch replay>`,
     [
       `Page: ${inline(report.route)}`,
       `Reported: ${new Date(report.capturedAt).toISOString()}`,
@@ -98,10 +102,16 @@ export function slack(options: SlackOptions): Destination {
         {
           files: JSON.stringify([{ id, title: replay.filename }]),
           channel_id: channelId,
-          initial_comment: describeReport(report),
+          initial_comment: describeReport(report, replay.watchUrl),
         },
-        CompleteSchema,
+        SentSchema,
       );
+      return {};
+    },
+    async deliverLink(report, { watchUrl }) {
+      const text = describeReport(report, watchUrl);
+      const fields = { channel: channelId, text, unfurl_links: 'false', unfurl_media: 'false' };
+      await call('chat.postMessage', fields, SentSchema);
       return {};
     },
   };

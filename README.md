@@ -3,11 +3,15 @@
 Bug reports with the last 30 seconds of the page attached, and the content masked **in the browser**
 before anything is sent. You install it and connect it to your own tools. There is no hosted service.
 
+**We run no servers and never receive your replays.** They go from your user's browser to your own
+backend, then to your own Linear, Slack or GitHub.
+
 | Package | Purpose |
 |---|---|
 | `@safe-replay/widget` | "Report issue" button and form for your frontend. Start here |
 | `@safe-replay/server` | Handler for your backend; holds your tokens and forwards reports |
 | `@safe-replay/viewer` | Turns a replay into one HTML file that plays by itself |
+| [`standalone`](packages/standalone/README.md) | The backend as a container, with a page to list and watch replays |
 | `@safe-replay/core` | Recording and masking, if you want to build your own form |
 
 Try it with `pnpm install && pnpm demo` (Node 22.18 or later), then open http://127.0.0.1:4173.
@@ -48,8 +52,20 @@ export const POST = createReportHandler({
 });
 ```
 
+Backend not in JavaScript? Run the same handler as a [small container](packages/standalone/README.md)
+next to your FastAPI, Django, Rails or other backend. It can keep the replays on your own disk and
+has a page to list, watch and delete them.
+
 `replay.html` works offline, straight from the ticket. Many tools do not preview HTML, so people
 download it and open it in a browser. It adds about 300 KB to each report.
+
+To keep a copy in your own storage, pass `saveReplay`. It receives the report and the gzipped
+recording. Save both, and return the address where your team can watch the replay. Issues and messages
+then get a **Watch replay** link. Protect that address with your own login, and answer with
+`replayPage(replayToHtml(report, recording))`, which builds the player and adds the security headers. Add `linkOnly: true` to send trackers only the text and that link, so the replay
+itself never leaves your infrastructure. Slack then needs the `chat:write` scope instead of
+`files:write`, and GitHub needs no `replayRepo`. A destination that you wrote yourself needs a
+`deliverLink` method for this.
 
 ### Linear
 
@@ -69,8 +85,8 @@ its issue numbers: `team: 'ENG'`. Without that, nothing is sent and the error li
 The file goes to Linear's private storage. Opening it needs a Linear login, but any workspace
 member who has the file's link can open it, even without access to the team.
 
-To try it with the demo, set `LINEAR_API_KEY`, and `LINEAR_TEAM` if needed, then run `pnpm demo`. This
-creates real issues.
+Linear does not preview HTML files. For a **Watch replay** link that opens the replay on your own
+server, use the [container](packages/standalone/README.md) or `saveReplay`, described above.
 
 ### Slack
 
