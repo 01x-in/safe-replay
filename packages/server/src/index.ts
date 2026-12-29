@@ -43,8 +43,9 @@ export interface HandlerOptions {
   /**
    * Keeps a copy in your own storage and returns the address where your team can watch it. The
    * issue or message then links to it. If this fails, the report is still sent, without the link.
+   * It receives the gzipped recording: pass both to `replayToHtml` when someone wants to watch.
    */
-  saveReplay?(report: Report, replay: Attachment): Promise<string>;
+  saveReplay?(report: Report, recording: Uint8Array): Promise<string>;
   /**
    * Destinations get the text and the address from `saveReplay`, but never the replay itself. If
    * saving fails, nothing is sent and the user is asked to try again.
@@ -119,9 +120,9 @@ export function createReportHandler(
   const maxReplayBytes = options.maxReplayBytes ?? 10 * 1024 * 1024;
   const maxExpandedBytes = options.maxExpandedBytes ?? 100 * 1024 * 1024;
 
-  async function save(report: Report, replay: Attachment): Promise<string | undefined> {
+  async function save(report: Report, recording: Uint8Array): Promise<string | undefined> {
     try {
-      return await options.saveReplay?.(report, replay);
+      return await options.saveReplay?.(report, recording);
     } catch (error) {
       options.onError?.('saveReplay', error);
       return undefined;
@@ -170,15 +171,17 @@ export function createReportHandler(
       title: redactPatterns(report.title),
       description: redactPatterns(report.description),
     };
-    const rendered: Attachment = options.renderReplay
-      ? {
-          filename: 'replay.html',
-          contentType: 'text/html',
-          bytes: new TextEncoder().encode(await options.renderReplay(safeReport, bytes)),
-        }
-      : { filename: 'replay.json.gz', contentType: 'application/gzip', bytes };
+    // Built before saving, so a replay that cannot be shown is not kept. Not needed for links.
+    const rendered: Attachment =
+      options.renderReplay && !options.linkOnly
+        ? {
+            filename: 'replay.html',
+            contentType: 'text/html',
+            bytes: new TextEncoder().encode(await options.renderReplay(safeReport, bytes)),
+          }
+        : { filename: 'replay.json.gz', contentType: 'application/gzip', bytes };
 
-    const watchUrl = await save(safeReport, rendered);
+    const watchUrl = await save(safeReport, bytes);
     if (options.linkOnly && !watchUrl) {
       return problem(502, 'Delivery failed', 'The replay could not be saved.');
     }

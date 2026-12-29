@@ -1,11 +1,13 @@
-import { chmod, mkdir, mkdtemp, readdir, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { gzipSync } from 'node:zlib';
+import { replayToHtml } from '@safe-replay/viewer';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app';
-import { type Store, folderStore } from '../src/files';
 import { readSettings } from '../src/settings';
+import { type Store, openStore } from '../src/store';
 
 const password = 'correct horse battery';
 const login = { authorization: `Basic ${btoa(`team:${password}`)}` };
@@ -17,164 +19,13 @@ const report = {
   replayFrom: 0,
   userAgent: 'Test',
 };
-const page = (html = '<p>replay</p>'): Uint8Array => new TextEncoder().encode(html);
+const recording = new Uint8Array(gzipSync('[]'));
 
 let folder: string;
 let store: Store;
 beforeEach(async () => {
   folder = join(await mkdtemp(join(tmpdir(), 'safe-replay-')), 'data');
-  store = await folderStore(folder);
-});
-
-describe('folderStore', () => {
-  it('saves, lists newest first, opens and removes', async () => {
-    const first = await store.save(report, page(), 1_000);
-    const second = await store.save({ ...report, title: 'Second' }, page('<p>two</p>'), 2_000);
-    expect((await store.list()).replays.map(({ id }) => id)).toEqual([second, first]);
-    expect((await store.list()).replays[0]).toMatchObject({ title: 'Second', savedAt: 2_000 });
-    expect(new TextDecoder().decode((await store.open(second)) ?? undefined)).toBe('<p>two</p>');
-    await store.remove(second);
-    expect(await store.open(second)).toBeNull();
-    expect((await store.list()).replays).toHaveLength(1);
-  });
-
-  it('never leaves its folder', async () => {
-    await writeFile(join(folder, '..', 'replay.html'), 'outside');
-    for (const id of ['..', '../data', '', '.', 'a'.repeat(31), '%2e%2e']) {
-      expect(await store.open(id)).toBeNull();
-      await store.remove(id);
-    }
-    expect(await readdir(join(folder, '..'))).toContain('replay.html');
-  });
-
-  it('skips damaged and foreign entries', async () => {
-    await mkdir(join(folder, 'lost+found'));
-    await mkdir(join(folder, 'b'.repeat(32)));
-    await writeFile(join(folder, 'b'.repeat(32), 'report.json'), '{');
-    await store.save(report, page(), 1);
-    expect((await store.list()).replays).toHaveLength(1);
-  });
-
-  it('works next to a folder that it may not read', async () => {
-    const limited = await folderStore(folder, 10_000);
-    await mkdir(join(folder, 'lost+found'));
-    await chmod(join(folder, 'lost+found'), 0);
-    await limited.save(report, page(), 1);
-    expect((await limited.list()).replays).toHaveLength(1);
-    await chmod(join(folder, 'lost+found'), 0o700);
-  });
-
-  it('removes half-written replays at startup, and nothing else', async () => {
-    const id = await store.save(report, page(), 1);
-    await mkdir(join(folder, `.new-${'c'.repeat(32)}`));
-    await writeFile(join(folder, `.new-${'c'.repeat(32)}`, 'replay.html'), 'half');
-    await mkdir(join(folder, '.new-notes'));
-    await folderStore(folder);
-    expect((await readdir(folder)).sort()).toEqual(['.new-notes', id]);
-  });
-
-  describe('with a replay that cannot be read', () => {
-    const broken = 'd'.repeat(32);
-    let lines: unknown[][];
-    beforeEach(async () => {
-      lines = [];
-      store = await folderStore(folder, Infinity, (...line) => lines.push(line));
-      // A folder in place of the file cannot be read by anyone, not even by root.
-      await mkdir(join(folder, broken, 'report.json'), { recursive: true });
-    });
-
-    it('says on the page that the list is not complete', async () => {
-      const settings = {
-        ALLOWED_ORIGINS: 'https://app.test',
-        PUBLIC_URL: 'https://replays.test',
-        VIEWER_PASSWORD: password,
-        DATA_DIR: '/data',
-      };
-      const handle = createApp(readSettings(settings), { fetch, log: () => undefined, store });
-      const show = async (): Promise<string> =>
-        (await handle(new Request('http://server/replays/', { headers: login }))).text();
-      const alone = await show();
-      expect(alone).toContain('1 replay could not be read');
-      expect(alone).not.toContain('No reports yet');
-
-      await store.save(report, page(), 1);
-      await mkdir(join(folder, 'e'.repeat(32)));
-      await writeFile(join(folder, 'e'.repeat(32), 'report.json'), '{');
-      const list = await show();
-      expect(list).toContain('2 replays could not be read');
-      expect(list).toContain('1 replay on this server');
-    });
-
-    it('lists the others and logs the problem', async () => {
-      const id = await store.save(report, page(), 1);
-      expect((await store.list()).replays.map((saved) => saved.id)).toEqual([id]);
-      expect(String(lines[0]?.[0])).toContain(broken);
-    });
-
-    it('still deletes old replays, and the unreadable one by the age of its folder', async () => {
-      await store.save(report, page(), 1);
-      const fresh = await store.save(report, page(), Date.now() + 60_000);
-      const now = Date.now();
-      expect(await store.removeOlderThan(now - 60_000)).toBe(1);
-      expect((await readdir(folder)).sort()).toEqual([broken, fresh].sort());
-      await utimes(join(folder, broken), 1, 1);
-      expect(await store.removeOlderThan(now - 60_000)).toBe(1);
-      expect(await readdir(folder)).toEqual([fresh]);
-    });
-  });
-
-  describe('with a replay that lost its report.json', () => {
-    const partial = 'f'.repeat(32);
-    let lines: string[];
-    beforeEach(async () => {
-      lines = [];
-      store = await folderStore(folder, Infinity, (line) => lines.push(line));
-      await mkdir(join(folder, partial));
-      await writeFile(join(folder, partial, 'replay.html'), 'restored');
-    });
-
-    it('counts and logs it, but not a folder without a replay', async () => {
-      await mkdir(join(folder, 'a'.repeat(32)));
-      expect(await store.list()).toEqual({ replays: [], unreadable: 1 });
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain(partial);
-    });
-
-    it('still deletes it by the age of its folder', async () => {
-      await utimes(join(folder, partial), 1, 1);
-      expect(await store.removeOlderThan(Date.now() - 60_000)).toBe(1);
-      expect(await readdir(folder)).toEqual([]);
-    });
-  });
-
-  it('does not call replays unreadable while they are being deleted', async () => {
-    const lines: string[] = [];
-    store = await folderStore(folder, Infinity, (line) => lines.push(line));
-    const ids = await Promise.all(Array.from({ length: 60 }, () => store.save(report, page(), 1)));
-    const deleting = Promise.all(ids.map((id) => store.remove(id)));
-    for (let i = 0; i < 10; i++) expect((await store.list()).unreadable).toBe(0);
-    await deleting;
-    expect(lines).toEqual([]);
-  });
-
-  it('removes only what is older than the limit', async () => {
-    await store.save({ ...report, title: 'Old' }, page(), 1_000);
-    await store.save({ ...report, title: 'New' }, page(), 5_000);
-    expect(await store.removeOlderThan(5_000)).toBe(1);
-    expect((await store.list()).replays.map(({ title }) => title)).toEqual(['New']);
-  });
-
-  it('removes many old replays in one go', async () => {
-    await Promise.all(Array.from({ length: 80 }, (_, i) => store.save(report, page(), i)));
-    expect(await store.removeOlderThan(70)).toBe(70);
-    expect((await store.list()).replays).toHaveLength(10);
-  });
-
-  it('stops at startup if the folder cannot be used', async () => {
-    const file = join(folder, 'file');
-    await writeFile(file, '');
-    await expect(folderStore(file)).rejects.toThrow('DATA_DIR');
-  });
+  store = await openStore(folder);
 });
 
 describe('pages', () => {
@@ -228,7 +79,7 @@ describe('pages', () => {
   });
 
   it('shows typed text literally and allows no scripts', async () => {
-    await store.save(report, page(), 1);
+    await store.save(report, recording, 1);
     const response = await get('/replays/');
     expect(await response.text()).toContain('&lt;img src=x onerror=alert(1)&gt; fails');
     const policy = response.headers.get('content-security-policy');
@@ -237,7 +88,7 @@ describe('pages', () => {
   });
 
   it('asks before deleting, without scripts', async () => {
-    const id = await store.save(report, page(), Date.UTC(2026, 11, 28, 9, 5));
+    const id = await store.save(report, recording, Date.UTC(2026, 11, 28, 9, 5));
     const list = await (await get('/replays/')).text();
     expect(list).toContain(`popovertarget="delete-${id}"`);
     // The form that deletes sits inside the question, not in the row.
@@ -248,15 +99,33 @@ describe('pages', () => {
     expect(list).toContain('1 replay on this server');
   });
 
-  it('adds a way back to the list, without changing the saved file', async () => {
-    const id = await store.save(report, page('<html><body><p>$& play</p></body></html>'), 1);
+  it('builds the player from the saved parts, with a way back to the list', async () => {
+    const saved = { ...report, title: '$& <body>' };
+    const id = await store.save(saved, recording, 1);
     const html = await (await get(`/replays/${id}`)).text();
-    expect(html).toMatch(/<body><a href="\.\/"[^>]*>[^<]*All replays<\/a><p>\$& play<\/p>/);
-    expect(new TextDecoder().decode((await store.open(id)) ?? undefined)).not.toContain('All');
+    const back = /<a href="\.\/"[^>]*>[^<]*All replays<\/a>/.exec(html)?.[0] ?? 'missing';
+    expect(html).toContain(`<body>${back}`);
+    // Apart from that link, it is the same file that trackers receive.
+    expect(html.replace(back, () => '')).toBe(replayToHtml(saved, recording));
+  });
+
+  it('says that the list is not complete when a replay cannot be read', async () => {
+    const id = await store.save(report, recording, 1);
+    const database = new DatabaseSync(join(folder, 'replays.db'));
+    database.exec('UPDATE replays SET format = 99');
+    database.close();
+    const alone = await (await get('/replays/')).text();
+    expect(alone).toContain('1 replay could not be read');
+    expect(alone).not.toContain('No reports yet');
+    await store.save(report, recording, 1);
+    const list = await (await get('/replays/')).text();
+    expect(list).toContain('1 replay could not be read');
+    expect(list).toContain('1 replay on this server');
+    await expect(get(`/replays/${id}`)).rejects.toThrow(id);
   });
 
   it('needs the password everywhere', async () => {
-    const id = await store.save(report, page(), 1);
+    const id = await store.save(report, recording, 1);
     for (const path of ['/replays/', `/replays/${id}`])
       expect((await get(path, {})).status).toBe(401);
     expect((await remove(id, { origin: 'https://replays.test' })).status).toBe(401);
@@ -264,7 +133,7 @@ describe('pages', () => {
   });
 
   it('deletes only from its own page, not from another website', async () => {
-    const id = await store.save(report, page(), 1);
+    const id = await store.save(report, recording, 1);
     for (const from of ['https://evil.test', 'null', undefined]) {
       const headers: Record<string, string> = { ...login, ...(from ? { origin: from } : {}) };
       expect((await remove(id, headers)).status).toBe(403);

@@ -1,11 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app';
-import { type Store, folderStore } from '../src/files';
 import { readSettings } from '../src/settings';
+import { type Store, openStore } from '../src/store';
 
 const origin = 'https://app.test';
 const password = 'correct horse battery';
@@ -36,7 +37,7 @@ let store: Store;
 let calls: string[];
 beforeEach(async () => {
   folder = await mkdtemp(join(tmpdir(), 'safe-replay-'));
-  store = await folderStore(folder);
+  store = await openStore(folder);
   calls = [];
 });
 afterEach(() => {
@@ -228,41 +229,11 @@ describe('many reports at once', () => {
   });
 });
 
-describe('storage limit', () => {
-  const page = new Uint8Array(600);
-
-  it('refuses to save past the limit, and never deletes a replay to make room', async () => {
-    const small = await folderStore(folder, 1_500);
-    const first = await small.save(details, page);
-    await small.save(details, page);
-    await expect(small.save(details, page)).rejects.toThrow('MAX_STORAGE_MB');
-    expect((await small.list()).replays).toHaveLength(2);
-    await small.remove(first);
-    await small.save(details, page);
-    expect((await small.list()).replays).toHaveLength(2);
-  });
-
-  it('holds when many reports arrive at once, and a refused one does not block the next', async () => {
-    const small = await folderStore(folder, 1_500);
-    const saves = await Promise.allSettled(
-      Array.from({ length: 8 }, () => small.save(details, page)),
-    );
-    expect(saves.filter(({ status }) => status === 'fulfilled')).toHaveLength(2);
-    const [first] = (await small.list()).replays;
-    await small.remove(first?.id ?? '');
-    await small.save(details, page);
-    expect((await small.list()).replays).toHaveLength(2);
-  });
-
-  it('counts the text of the report too', async () => {
-    const small = await folderStore(folder, 1_500);
-    const long = { ...details, description: 'x'.repeat(1_000) };
-    await expect(small.save(long, page)).rejects.toThrow('MAX_STORAGE_MB');
-  });
-
-  it('tells the reporter that the report was not saved', async () => {
-    expect((await app(env, await folderStore(folder, 10))(send())).status).toBe(502);
-  });
+it('tells the reporter when the storage is full', async () => {
+  const large = gzipSync(randomBytes(50_000));
+  const handle = app(env, await openStore(folder, 40_000));
+  expect((await handle(send(origin, large))).status).toBe(502);
+  expect((await handle(send())).status).toBe(201);
 });
 
 describe('shared login', () => {

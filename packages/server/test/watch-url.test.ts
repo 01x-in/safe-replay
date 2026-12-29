@@ -1,4 +1,4 @@
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   type Attachment,
@@ -41,12 +41,12 @@ function send(options: Partial<HandlerOptions>): Promise<Response> {
 }
 
 describe('saveReplay', () => {
-  it('receives the redacted report and the page, and passes the address on', async () => {
-    const saved: { report: Report; html: string }[] = [];
+  it('receives the redacted report and the recording, and passes the address on', async () => {
+    const saved: { report: Report; recording: Uint8Array }[] = [];
     const received: Attachment[] = [];
     const response = await send({
-      async saveReplay(given, file) {
-        saved.push({ report: given, html: new TextDecoder().decode(file.bytes) });
+      async saveReplay(given, recording) {
+        saved.push({ report: given, recording });
         return watchUrl;
       },
       destinations: [
@@ -60,7 +60,10 @@ describe('saveReplay', () => {
       ],
     });
     expect(response.status).toBe(201);
-    expect(saved).toMatchObject([{ report: { title: 'Call [redacted]' }, html: '<p>replay</p>' }]);
+    expect(saved).toMatchObject([{ report: { title: 'Call [redacted]' } }]);
+    expect(gunzipSync(saved[0]?.recording ?? '').toString()).toBe('[]');
+    // Destinations still get the page.
+    expect(new TextDecoder().decode(received[0]?.bytes)).toBe('<p>replay</p>');
     expect(received[0]?.watchUrl).toBe(watchUrl);
   });
 

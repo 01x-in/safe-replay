@@ -112,6 +112,13 @@ describe('linkOnly', () => {
     expect(received).toEqual({ watchUrl });
   });
 
+  it('does not build a page that nobody receives', async () => {
+    const response = await send(webhook({ url: 'https://hook.test/', fetch: service().fetch }), {
+      renderReplay: () => Promise.reject(new Error('must not be called')),
+    });
+    expect(response.status).toBe(201);
+  });
+
   it('refuses destinations that can only take a file', () => {
     expect(() =>
       createReportHandler({

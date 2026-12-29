@@ -1,4 +1,4 @@
-import type { Listing, Saved } from './files';
+import type { Listing, Saved } from './store';
 
 const HEADERS = {
   'content-type': 'text/html; charset=utf-8',
@@ -130,7 +130,7 @@ ${list ? `<ul>${list}</ul>` : empty}
 const BACK =
   '<a href="./" style="padding:10px 20px 0;font-size:13px;color:light-dark(#1f4e79,#8fc1ee)">← All replays</a>';
 
-/** Adds a link to the list when showing a replay. The saved file stays as it was. */
-export function withBackLink(file: Uint8Array): string {
-  return new TextDecoder().decode(file).replace('<body>', () => `<body>${BACK}`);
+/** Adds a link to the list when showing a replay. */
+export function withBackLink(html: string): string {
+  return html.replace('<body>', () => `<body>${BACK}`);
 }

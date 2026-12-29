@@ -1,7 +1,7 @@
 # Run safe-replay on your own server
 
 For teams whose backend is not JavaScript, such as FastAPI, Django, Rails or Go. You run one small
-container next to your backend. It receives reports, keeps the replays in a folder you choose, and
+container next to your backend. It receives reports, keeps the replays in one SQLite file, and
 gives your team a page to list, watch and delete them. It can also create issues in Linear, Slack or
 GitHub with a **Watch replay** link. Nothing is sent to the makers of safe-replay.
 
@@ -32,9 +32,9 @@ LINK_ONLY=true
 | `ALLOWED_ORIGINS` | Addresses of your app, separated by commas. Other websites are refused |
 | `REPORTS_PER_MINUTE` | Limit for all visitors together. Default 30. Leave it out with `REPORT_AUTH_URL`, which has no such limit |
 | `REPORT_AUTH_URL` | Optional. See [Only logged-in users](#only-logged-in-users) |
-| `DATA_DIR` | Folder for replays. Use `/data` and mount a volume there |
+| `DATA_DIR` | Folder for the database, `replays.db`. Use `/data` and mount a volume there |
 | `RETENTION_DAYS` | Replays older than this are deleted. Default 30. `0` keeps them until you delete them |
-| `MAX_STORAGE_MB` | When the replays take up this much, new ones are not saved. Old ones are never deleted to make room. Default 1024. `0` means no limit |
+| `MAX_STORAGE_MB` | The database never grows past this. When it is full, new replays are not saved. Old ones are never deleted to make room. Default 1024. `0` means no limit |
 | `LINK_ONLY` | `true` sends Linear, Slack and GitHub only the text and the link. The replay stays on this server |
 | `LINEAR_API_KEY`, `LINEAR_TEAM` | Create Linear issues. `LINEAR_TEAM` is needed only if you are in several teams |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | Send to Slack. The bot needs `files:write`, or `chat:write` with `LINK_ONLY` |
@@ -121,17 +121,21 @@ tracker, with the replay as a file to download. There is no list and no **Watch 
 
 ## Limits
 
-- Replays are kept in a folder. A mounted network drive works too. S3 and similar storage are not
-  supported yet.
+- Everything is in one SQLite file, `replays.db`. Keep it on a disk of the same computer. SQLite can
+  damage its file on many network drives. S3 and similar storage are not supported yet.
 - Without `LINK_ONLY=true`, the tracker gets its own copy of `replay.html`. Deleting a replay here does
   not remove that copy, and neither does `RETENTION_DAYS`.
 - With `LINK_ONLY=true`, the title and details that the user typed still go to the tracker. If the
   replay cannot be saved here, nothing is sent and the user is asked to try again.
 - Replays are masked but not encrypted on disk. Use an encrypted volume if your rules need it.
+- A deleted replay is overwritten in the database, and the file gets smaller. Your backups, and disks
+  or volumes that keep older versions of files, can still hold it.
+- Deleting needs some free disk space for a moment, about the size of the replay.
 - The player loads nothing from the web, so a fake replay cannot act for the person watching. Images,
   fonts and stylesheets that your app loads from another address are therefore missing there.
-- Run one container per folder. If you restore a backup into it, restart the container, so that the
-  storage limit counts the restored replays.
+- To back up or restore, stop the container and copy `replays.db`. A copy made while it runs can be
+  damaged. A restored file must belong to user 1000, which the container runs as.
+- Run one container per database.
 - The login is shared by the whole team, and wrong guesses are not limited. Use a long random password,
   and change it when someone leaves. There are no separate users yet.
 - Anyone who can open the list can also delete replays.

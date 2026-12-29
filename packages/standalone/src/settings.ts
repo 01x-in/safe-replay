@@ -63,7 +63,7 @@ export interface Settings {
   linkOnly: boolean;
   /** Present when replays are kept here. `keepDays: 0` keeps them until someone deletes them. */
   files?: { folder: string; keepDays: number };
-  /** New replays are refused when the folder would grow past this. */
+  /** New replays are refused when the database would grow past this. */
   maxStorageBytes: number;
   /** Present when the team can watch replays on this server. */
   viewer?: { publicUrl: string; access: ViewerAccess };

@@ -10,8 +10,8 @@ import {
 import { replayToHtml } from '@safe-replay/viewer';
 import { type Log, type Send, askBackend, askPassword, limitPerMinute } from './access';
 import { adminPage, withBackLink } from './admin';
-import type { Store } from './files';
 import type { Settings } from './settings';
+import type { Store } from './store';
 import { uploadReader } from './uploads';
 
 function problem(status: number, title: string, detail: string): Response {
@@ -82,8 +82,8 @@ export function createApp(
     renderReplay: replayToHtml,
     ...(store && viewer
       ? {
-          saveReplay: async (details, replay) =>
-            `${viewer.publicUrl}/replays/${await store.save(details, replay.bytes)}`,
+          saveReplay: async (details, recording) =>
+            `${viewer.publicUrl}/replays/${await store.save(details, recording)}`,
           linkOnly: settings.linkOnly,
         }
       : {}),
@@ -184,9 +184,9 @@ export function createApp(
       await store.remove(id);
       return new Response(null, { status: 303, headers: { location: list } });
     }
-    const file = await store.open(id);
-    if (!file) return problem(404, 'Replay not found', 'It may have been deleted.');
-    return replayPage(withBackLink(file));
+    const saved = await store.open(id);
+    if (!saved) return problem(404, 'Replay not found', 'It may have been deleted.');
+    return replayPage(withBackLink(replayToHtml(saved.report, saved.recording)));
   }
 
   return async (request) => {

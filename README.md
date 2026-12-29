@@ -53,16 +53,16 @@ export const POST = createReportHandler({
 ```
 
 Backend not in JavaScript? Run the same handler as a [small container](packages/standalone/README.md)
-next to your FastAPI, Django, Rails or other backend. It can keep the replays in your own folder and
+next to your FastAPI, Django, Rails or other backend. It can keep the replays on your own disk and
 has a page to list, watch and delete them.
 
 `replay.html` works offline, straight from the ticket. Many tools do not preview HTML, so people
 download it and open it in a browser. It adds about 300 KB to each report.
 
-To keep a copy in your own storage, pass `saveReplay`. It receives the report and the file, and
-returns the address where your team can watch it. Issues and messages then get a **Watch replay**
-link. Protect that address with your own login, and answer with `replayPage(html)`, which adds the
-security headers. Add `linkOnly: true` to send trackers only the text and that link, so the replay
+To keep a copy in your own storage, pass `saveReplay`. It receives the report and the gzipped
+recording. Save both, and return the address where your team can watch the replay. Issues and messages
+then get a **Watch replay** link. Protect that address with your own login, and answer with
+`replayPage(replayToHtml(report, recording))`, which builds the player and adds the security headers. Add `linkOnly: true` to send trackers only the text and that link, so the replay
 itself never leaves your infrastructure. Slack then needs the `chat:write` scope instead of
 `files:write`, and GitHub needs no `replayRepo`. A destination that you wrote yourself needs a
 `deliverLink` method for this.

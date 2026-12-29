@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app';
-import { type Store, folderStore } from '../src/files';
+import { type Store, openStore } from '../src/store';
 import { readSettings } from '../src/settings';
 
 const origin = 'https://app.test';
@@ -162,7 +162,7 @@ describe('reports', () => {
 
 describe('the Watch replay link in a Linear issue', () => {
   async function ready(env: Record<string, string> = withViewer, auth?: () => Response) {
-    const store = await folderStore(await mkdtemp(join(tmpdir(), 'safe-replay-')));
+    const store = await openStore(await mkdtemp(join(tmpdir(), 'safe-replay-')));
     const outside = world();
     await app(env, outside.send, store)(report());
     const later = world(auth);
@@ -208,7 +208,7 @@ describe('the Watch replay link in a Linear issue', () => {
   });
 
   it('counts a saved report as sent when Linear is down', async () => {
-    const store = await folderStore(await mkdtemp(join(tmpdir(), 'safe-replay-')));
+    const store = await openStore(await mkdtemp(join(tmpdir(), 'safe-replay-')));
     const { send } = world();
     const response = await app(
       withViewer,

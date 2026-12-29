@@ -1,7 +1,7 @@
 import { createApp } from './app';
-import { folderStore } from './files';
 import { createHttpServer } from './http';
 import { type Settings, readSettings } from './settings';
+import { openStore } from './store';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -11,7 +11,7 @@ function log(message: string, error?: unknown): void {
 
 async function start(settings: Settings): Promise<void> {
   const { files } = settings;
-  const store = files ? await folderStore(files.folder, settings.maxStorageBytes, log) : undefined;
+  const store = files ? await openStore(files.folder, settings.maxStorageBytes, log) : undefined;
   if (store && files && files.keepDays > 0) {
     const clean = (): void => {
       store.removeOlderThan(Date.now() - files.keepDays * DAY_MS).then(
