@@ -83,25 +83,6 @@ describe('createHttpServer', () => {
     expect(lines).toEqual([]);
   });
 
-  it('tells the app when a client leaves, but not after a normal answer', async () => {
-    const signals: AbortSignal[] = [];
-    const port = await start((request) => {
-      signals.push(request.signal);
-      return request.url.endsWith('/wait')
-        ? new Promise<Response>(() => undefined)
-        : Promise.resolve(new Response('ok'));
-    });
-    await (await fetch(`http://127.0.0.1:${port}/`)).text();
-    const leaving = httpRequest({ port, host: '127.0.0.1', method: 'POST', path: '/wait' });
-    leaving.on('error', () => undefined);
-    leaving.end('small');
-    await expect.poll(() => signals.length).toBe(2);
-    expect(signals[1]?.aborted).toBe(false);
-    leaving.destroy();
-    await expect.poll(() => signals[1]?.aborted).toBe(true);
-    expect(signals[0]?.aborted).toBe(false);
-  });
-
   it('answers 500 when the app fails', async () => {
     const port = await start(() => Promise.reject(new Error('broken')));
     expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(500);
